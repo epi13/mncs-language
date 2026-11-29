@@ -4,22 +4,22 @@
 //! that CLIF with Cranelift for the host ISA. Host ISA is a target fact,
 //! not the MNCS machine model.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::sync::Arc;
 
 use mncs_model::{
     ArithmeticIntent, BackendCapabilityManifest, BackendConfiguration, BackendEvidence,
     BackendIdentity, BackendResult, CompilerArtifactRef, CompilerDiagnostic,
-    CompilerDiagnosticKind, ExecutionRequest, ExecutionStatus, Program, SsaModule,
-    TargetContractRef, TargetLoweringPlan, TransformationStatus, MODEL_MAX_CALL_DEPTH,
-    SSA_SCHEMA_VERSION,
+    CompilerDiagnosticKind, ExecutionRequest, ExecutionStatus, MODEL_MAX_CALL_DEPTH, Program,
+    SSA_SCHEMA_VERSION, SemanticId, SsaModule, TargetContractRef, TargetLoweringPlan,
+    TransformationStatus,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::native::{argv_from_request, host_triple};
 use crate::scalar::{
-    lower_to_scalar, ScalarFunction, ScalarInst, ScalarModule, ScalarTerm, ScalarTy,
+    ScalarFunction, ScalarInst, ScalarModule, ScalarTerm, ScalarTy, lower_to_scalar,
 };
 use crate::support::{
     artifact_ref, empty_execution, execution_failure, function_names, function_value_contracts,
@@ -33,10 +33,10 @@ pub const CRANELIFT_BACKEND_VERSION: &str = "0.1";
 pub const CRANELIFT_TARGET: &str = "mncs:target:cranelift-0.1";
 pub const CRANELIFT_FORMAT: &str = "application/vnd.mncs.cranelift-clif+json; version=0.1";
 pub const CRANELIFT_ARTIFACT_KIND: &str = "cranelift_clif";
-/// The Cranelift JIT retains canonical cells for the full returned value and
-/// currently has no loop-region reclamation. The compiler source frontier
-/// compiler project workloads now exceed the former 512 MiB bound; keep this
-/// backend explicitly bounded while admitting the larger self-consumption workload.
+/// The Cranelift JIT retains canonical cells for the returned value and
+/// reclaims eligible natural-loop temporaries at each backedge. The canonical
+/// arena remains explicitly bounded for unsupported shapes and other retained
+/// allocations.
 const CRANELIFT_ARENA_BYTES: u64 = 1024 * 1024 * 1024;
 /// Bound static call-result copying so one unusually large composite type
 /// cannot explode the generated native code or its stack scratch frame. Calls
@@ -81,7 +81,7 @@ pub fn cranelift_configuration() -> BackendConfiguration {
                 .to_owned(),
             "Cranelift JIT uses a bounded 1024 MiB canonical cell arena per request".to_owned(),
             "only the declared scalar selected-SSA envelope is lowered".to_owned(),
-            "eligible internal calls rewind temporary cell allocations after preserving finite-shaped results; bounded loops and unsupported result shapes retain bump behavior".to_owned(),
+            "eligible internal calls and finite-shaped bounded natural loops rewind temporary cell allocations; unsupported loop and call-result shapes retain bump behavior".to_owned(),
         ],
     }
 }
@@ -1957,7 +1957,8 @@ fn aot_fallback_execute(
     let names = function_names(&payload.program, &payload.ssa);
     let scalar = lower_to_scalar(&payload.program, &payload.ssa, &names);
     let copy_shapes = call_result_copy_shapes(&payload.program, &payload.ssa, &names);
-    let object = aot_object_bytes_with_call_regions(&scalar, &copy_shapes, true)?;
+    let loop_regions = cranelift_loop_region_plans(&payload.program, &payload.ssa, &names, &scalar);
+    let object = aot_object_bytes_with_loop_regions(&scalar, &copy_shapes, &loop_regions, true)?;
     let linker = probe_clang()
         .or_else(probe_gcc)
         .ok_or_else(|| "neither clang nor gcc is present".to_owned())?;
@@ -2050,7 +2051,8 @@ fn jit_execute_with_arguments(
         );
     }
     let copy_shapes = call_result_copy_shapes(&payload.program, &payload.ssa, &names);
-    let mut session = JitSession::new(&scalar, &copy_shapes)?;
+    let loop_regions = cranelift_loop_region_plans(&payload.program, &payload.ssa, &names, &scalar);
+    let mut session = JitSession::new_with_loop_regions(&scalar, &copy_shapes, &loop_regions)?;
     session.call(function_name, raw_args, entry_depth)
 }
 
@@ -2142,6 +2144,20 @@ fn aot_object_bytes_with_call_regions(
     call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
     reclaim_call_regions: bool,
 ) -> Result<Vec<u8>, String> {
+    aot_object_bytes_with_loop_regions(
+        scalar,
+        call_copy_shapes,
+        &BTreeMap::new(),
+        reclaim_call_regions,
+    )
+}
+
+fn aot_object_bytes_with_loop_regions(
+    scalar: &ScalarModule,
+    call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
+    loop_region_plans: &BTreeMap<String, CraneliftLoopRegionPlan>,
+    reclaim_call_regions: bool,
+) -> Result<Vec<u8>, String> {
     use cranelift_object::{ObjectBuilder, ObjectModule};
     let isa = host_isa()?;
     let builder = ObjectBuilder::new(
@@ -2155,6 +2171,7 @@ fn aot_object_bytes_with_call_regions(
         &mut object_module,
         scalar,
         call_copy_shapes,
+        loop_region_plans,
         reclaim_call_regions,
     )?;
     let product = object_module.finish();
@@ -2203,7 +2220,7 @@ fn trig_libcall<M: cranelift_module::Module>(
     func: &mut cranelift_codegen::ir::Function,
     name: &str,
 ) -> cranelift_codegen::ir::FuncRef {
-    use cranelift_codegen::ir::{types, AbiParam, Signature};
+    use cranelift_codegen::ir::{AbiParam, Signature, types};
     use cranelift_module::Linkage;
     let mut sig = Signature::new(module.target_config().default_call_conv);
     sig.params.push(AbiParam::new(types::F64));
@@ -2219,7 +2236,7 @@ fn cell_libcall<M: cranelift_module::Module>(
     func: &mut cranelift_codegen::ir::Function,
     name: &'static str,
 ) -> cranelift_codegen::ir::FuncRef {
-    use cranelift_codegen::ir::{types, AbiParam, Signature};
+    use cranelift_codegen::ir::{AbiParam, Signature, types};
     use cranelift_module::Linkage;
     let mut sig = Signature::new(module.target_config().default_call_conv);
     match name {
@@ -2252,7 +2269,7 @@ fn clif_slot_load<M: cranelift_module::Module>(
     offset: u32,
     width: crate::composite::SlotWidth,
 ) -> cranelift_codegen::ir::Value {
-    use cranelift_codegen::ir::{types, InstBuilder};
+    use cranelift_codegen::ir::{InstBuilder, types};
     let name = match width {
         crate::composite::SlotWidth::W32 => "mncs_slot_load32",
         crate::composite::SlotWidth::W64 => "mncs_slot_load64",
@@ -2272,7 +2289,7 @@ fn clif_slot_store<M: cranelift_module::Module>(
     width: crate::composite::SlotWidth,
     value: cranelift_codegen::ir::Value,
 ) {
-    use cranelift_codegen::ir::{types, InstBuilder};
+    use cranelift_codegen::ir::{InstBuilder, types};
     let name = match width {
         crate::composite::SlotWidth::W32 => "mncs_slot_store32",
         crate::composite::SlotWidth::W64 => "mncs_slot_store64",
@@ -2289,7 +2306,7 @@ fn clif_scratch_store(
     word: u32,
     value: cranelift_codegen::ir::Value,
 ) {
-    use cranelift_codegen::ir::{types, InstBuilder};
+    use cranelift_codegen::ir::{InstBuilder, types};
     builder
         .ins()
         .stack_store(types::I64, value, scratch, (word * 8) as i32);
@@ -2300,7 +2317,7 @@ fn clif_scratch_load(
     scratch: cranelift_codegen::ir::StackSlot,
     word: u32,
 ) -> cranelift_codegen::ir::Value {
-    use cranelift_codegen::ir::{types, InstBuilder};
+    use cranelift_codegen::ir::{InstBuilder, types};
     builder
         .ins()
         .stack_load(types::I64, types::I64, scratch, (word * 8) as i32)
@@ -2309,7 +2326,9 @@ fn clif_scratch_load(
 /// Flatten a returned canonical cell graph into native stack scratch before
 /// a call-frame cursor rewind. References are recorded alongside their
 /// pointees so `flatten_words` remains a structural layout contract shared
-/// with the existing WASM loop-region copier.
+/// with the existing WASM loop-region copier. Every word read by rebuilding
+/// the matching shape is written on the active flatten path, so scratch does
+/// not need a per-copy zero fill.
 fn clif_flatten_cell<M: cranelift_module::Module>(
     module: &mut M,
     builder: &mut cranelift_frontend::FunctionBuilder<'_>,
@@ -2454,7 +2473,7 @@ fn clif_rebuild_cell<M: cranelift_module::Module>(
 ) -> Result<cranelift_codegen::ir::Value, String> {
     use crate::lower::CopyShape;
     use cranelift_codegen::ir::condcodes::IntCC;
-    use cranelift_codegen::ir::{types, BlockArg, InstBuilder};
+    use cranelift_codegen::ir::{BlockArg, InstBuilder, types};
     match shape {
         CopyShape::Word(_) => Ok(clif_scratch_load(builder, scratch, base)),
         CopyShape::Record(fields) => {
@@ -2580,11 +2599,414 @@ fn clif_rebuild_cell<M: cranelift_module::Module>(
     }
 }
 
+/// A conservative Cranelift loop-region plan. One stack scratch area is
+/// shared by every edge because only one edge runs at a time. Cells carried
+/// by a loop header are flattened there, the canonical arena is rewound to
+/// the activation mark, and the cells are rebuilt before entering the
+/// header again.
+#[derive(Debug, Clone, Default)]
+struct CraneliftLoopRegionPlan {
+    headers: BTreeMap<usize, CraneliftLoopHeaderPlan>,
+    edges: BTreeMap<(usize, usize), CraneliftLoopEdgePlan>,
+    scratch_words: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CraneliftLoopHeaderPlan {
+    /// Header parameter index and its finite canonical cell layout.
+    copies: Vec<(usize, crate::lower::CopyShape)>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CraneliftLoopEdgePlan {
+    target: usize,
+    backedge_header: Option<usize>,
+    exited_headers: Vec<usize>,
+}
+
+// Loop rewriting duplicates flatten/rebuild operations into each backedge.
+// Keep that generated code bounded alongside the existing caller-region
+// copier, and spend a small aggregate budget per function so a source module
+// with many loops cannot turn arena reclamation into a JIT code-size spike.
+const CRANELIFT_LOOP_COPY_WORD_CAP: u32 = 8_192;
+const CRANELIFT_LOOP_FUNCTION_COPY_WORD_CAP: u32 = 8_192;
+
+/// Build Cranelift loop plans from scalar CFG block identities and the
+/// language-owned SSA parameter types. Unknown/recursive carried cell
+/// layouts, malformed CFG edges, non-natural loops, and oversized copy
+/// sets retain the historical bump-only behavior.
+fn cranelift_loop_region_plans(
+    program: &Program,
+    ssa: &SsaModule,
+    names: &[String],
+    scalar: &ScalarModule,
+) -> BTreeMap<String, CraneliftLoopRegionPlan> {
+    let source_functions: BTreeMap<String, &mncs_model::SsaFunction> = ssa
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, function)| {
+            let name = names.get(index)?;
+            Some((crate::support::c_symbol(name), function))
+        })
+        .collect();
+    let mut plans = BTreeMap::new();
+    for function in &scalar.functions {
+        let Some(source) = source_functions.get(&function.export_name) else {
+            continue;
+        };
+        let cell_shapes: BTreeMap<SemanticId, crate::lower::CopyShape> = source
+            .blocks
+            .iter()
+            .flat_map(|block| block.parameters.iter())
+            .filter_map(|parameter| {
+                crate::lower::cell_copy_shape_for_ty(program, &parameter.ty)
+                    .map(|shape| (parameter.identity.clone(), shape))
+            })
+            .collect();
+        let plan = plan_scalar_loop_regions(function, &cell_shapes);
+        if !plan.headers.is_empty() {
+            plans.insert(function.export_name.clone(), plan);
+        }
+    }
+    plans
+}
+
+fn plan_scalar_loop_regions(
+    function: &ScalarFunction,
+    cell_shapes: &BTreeMap<SemanticId, crate::lower::CopyShape>,
+) -> CraneliftLoopRegionPlan {
+    let mut plan = CraneliftLoopRegionPlan::default();
+    let block_count = function.blocks.len();
+    // Block zero is also the machine entry block, which carries the native
+    // function ABI parameters and the depth prologue. Leave any backedge to
+    // it on the status-quo path instead of inserting a loop trampoline at
+    // that ABI boundary.
+    if block_count < 2 {
+        return plan;
+    }
+    let mut indices = BTreeMap::new();
+    for (index, block) in function.blocks.iter().enumerate() {
+        if indices.insert(block.id.clone(), index).is_some() {
+            return plan;
+        }
+    }
+
+    let mut successors: Vec<Vec<(usize, Vec<SemanticId>)>> = vec![Vec::new(); block_count];
+    for (index, block) in function.blocks.iter().enumerate() {
+        let mut add_edge = |target: &SemanticId, arguments: &[SemanticId]| -> bool {
+            let Some(target_index) = indices.get(target).copied() else {
+                return false;
+            };
+            if arguments.len() != function.blocks[target_index].params.len() {
+                return false;
+            }
+            successors[index].push((target_index, arguments.to_vec()));
+            true
+        };
+        let valid = match &block.term {
+            ScalarTerm::Return { .. } | ScalarTerm::Fail => true,
+            ScalarTerm::Jump { target, args } => add_edge(target, args),
+            ScalarTerm::Branch {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => add_edge(then_target, then_args) && add_edge(else_target, else_args),
+        };
+        if !valid {
+            return CraneliftLoopRegionPlan::default();
+        }
+    }
+
+    // A block argument is live only when its corresponding destination
+    // parameter is used. Propagating that fact through the CFG avoids
+    // retaining cell parameters that are merely forwarded around a loop.
+    let mut live_values: Vec<BTreeSet<SemanticId>> = function
+        .blocks
+        .iter()
+        .map(|block| {
+            let mut uses = BTreeSet::new();
+            for inst in flatten_scalar(&block.insts) {
+                scalar_inst_uses(inst, &mut uses);
+            }
+            match &block.term {
+                ScalarTerm::Return { value } => {
+                    uses.insert(value.clone());
+                }
+                ScalarTerm::Branch { cond, .. } => {
+                    uses.insert(cond.clone());
+                }
+                ScalarTerm::Jump { .. } | ScalarTerm::Fail => {}
+            }
+            uses
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (source, edges) in successors.iter().enumerate() {
+            for (target, arguments) in edges {
+                for (parameter, argument) in function.blocks[*target].params.iter().zip(arguments) {
+                    if live_values[*target].contains(&parameter.id)
+                        && live_values[source].insert(argument.clone())
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); block_count];
+    let mut latches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (source, edges) in successors.iter().enumerate() {
+        for (target, _) in edges {
+            predecessors[*target].push(source);
+            if *target <= source && *target != 0 {
+                latches.entry(*target).or_default().push(source);
+            }
+        }
+    }
+
+    let mut dominators: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); block_count];
+    dominators[0].insert(0);
+    for dominator in dominators.iter_mut().skip(1) {
+        *dominator = (0..block_count).collect();
+    }
+    loop {
+        let snapshot = dominators.clone();
+        let mut changed = false;
+        for index in 1..block_count {
+            let mut intersection: Option<BTreeSet<usize>> = None;
+            for predecessor in &predecessors[index] {
+                intersection = Some(match intersection {
+                    None => snapshot[*predecessor].clone(),
+                    Some(current) => current
+                        .intersection(&snapshot[*predecessor])
+                        .copied()
+                        .collect(),
+                });
+            }
+            let mut next = intersection.unwrap_or_default();
+            next.insert(index);
+            if next != dominators[index] {
+                dominators[index] = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut bodies: BTreeMap<usize, Vec<bool>> = BTreeMap::new();
+    let mut function_copy_words = 0u32;
+    for (header, header_latches) in &latches {
+        if header_latches
+            .iter()
+            .any(|latch| !dominators[*latch].contains(header))
+        {
+            continue;
+        }
+        let mut body = vec![false; block_count];
+        body[*header] = true;
+        let mut stack = header_latches.clone();
+        while let Some(node) = stack.pop() {
+            if body[node] {
+                continue;
+            }
+            body[node] = true;
+            stack.extend(predecessors[node].iter().copied());
+        }
+        let single_entry = body.iter().enumerate().all(|(node, inside)| {
+            !*inside
+                || node == *header
+                || predecessors[node]
+                    .iter()
+                    .all(|predecessor| body[*predecessor])
+        });
+        if !single_entry {
+            continue;
+        }
+
+        // Rewinding only matters when this loop can allocate a canonical
+        // cell. Avoid emitting activation checks and edge trampolines for
+        // scalar-only loops.
+        let allocates_cells = body.iter().enumerate().any(|(index, inside)| {
+            *inside
+                && flatten_scalar(&function.blocks[index].insts)
+                    .into_iter()
+                    .any(|inst| scalar_inst_allocates_cell(inst))
+        });
+        if !allocates_cells {
+            continue;
+        }
+
+        // A cell-valued header parameter that is never read on any path
+        // through the CFG does not need to survive a rewind. Copying it
+        // would materialize an unreachable graph on every iteration.
+        let mut copies = Vec::new();
+        let mut invalid_shape = false;
+        for (parameter_index, parameter) in function.blocks[*header].params.iter().enumerate() {
+            if !parameter.ty.is_cell() || !live_values[*header].contains(&parameter.id) {
+                continue;
+            }
+            let Some(shape) = cell_shapes.get(&parameter.id) else {
+                invalid_shape = true;
+                break;
+            };
+            copies.push((parameter_index, shape.clone()));
+        }
+        if invalid_shape {
+            continue;
+        }
+        let words = copies
+            .iter()
+            .map(|(_, shape)| crate::lower::flatten_words(shape))
+            .fold(0u32, u32::saturating_add);
+        if words > CRANELIFT_LOOP_COPY_WORD_CAP
+            || function_copy_words.saturating_add(words) > CRANELIFT_LOOP_FUNCTION_COPY_WORD_CAP
+        {
+            continue;
+        }
+        function_copy_words = function_copy_words.saturating_add(words);
+        plan.scratch_words = plan.scratch_words.max(words);
+        plan.headers
+            .insert(*header, CraneliftLoopHeaderPlan { copies });
+        bodies.insert(*header, body);
+    }
+
+    for (source, edges) in successors.iter().enumerate() {
+        for (edge_index, (target, _)) in edges.iter().enumerate() {
+            let backedge_header =
+                (*target <= source && plan.headers.contains_key(target)).then_some(*target);
+            let mut exited_headers: Vec<usize> = bodies
+                .iter()
+                .filter_map(|(header, body)| (body[source] && !body[*target]).then_some(*header))
+                .collect();
+            exited_headers.sort_unstable_by(|left, right| right.cmp(left));
+            if backedge_header.is_some() || !exited_headers.is_empty() {
+                plan.edges.insert(
+                    (source, edge_index),
+                    CraneliftLoopEdgePlan {
+                        target: *target,
+                        backedge_header,
+                        exited_headers,
+                    },
+                );
+            }
+        }
+    }
+    plan
+}
+
+fn scalar_inst_allocates_cell(inst: &ScalarInst) -> bool {
+    match inst {
+        ScalarInst::CellAlloc { .. }
+        | ScalarInst::SequenceReplace { .. }
+        | ScalarInst::SequenceCopy { .. } => true,
+        ScalarInst::Call { dest, .. } => dest.ty == ScalarTy::Cell,
+        _ => false,
+    }
+}
+
+fn scalar_inst_uses(inst: &ScalarInst, uses: &mut BTreeSet<SemanticId>) {
+    let mut add = |value: &SemanticId| {
+        uses.insert(value.clone());
+    };
+    match inst {
+        ScalarInst::Const { .. }
+        | ScalarInst::FloatConst { .. }
+        | ScalarInst::FiniteConstruct { .. }
+        | ScalarInst::CellAlloc { .. } => {}
+        ScalarInst::Integer { lhs, rhs, .. }
+        | ScalarInst::Compare { lhs, rhs, .. }
+        | ScalarInst::Float { lhs, rhs, .. }
+        | ScalarInst::FloatCompare { lhs, rhs, .. }
+        | ScalarInst::Boolean { lhs, rhs, .. }
+        | ScalarInst::BooleanCompare { lhs, rhs, .. }
+        | ScalarInst::ByteBitwise { lhs, rhs, .. }
+        | ScalarInst::ByteShift { lhs, rhs, .. } => {
+            add(lhs);
+            add(rhs);
+        }
+        ScalarInst::FloatIntrinsic { src, .. }
+        | ScalarInst::BooleanNot { src, .. }
+        | ScalarInst::Convert { src, .. }
+        | ScalarInst::FiniteIsVariant { src, .. }
+        | ScalarInst::CellLoad { cell: src, .. }
+        | ScalarInst::ViewNarrow { source: src, .. }
+        | ScalarInst::SequenceLength { seq: src, .. } => add(src),
+        ScalarInst::CellStoreDiscriminant { cell, .. } => add(cell),
+        ScalarInst::CellStore { cell, value, .. } => {
+            add(cell);
+            add(value);
+        }
+        ScalarInst::SequenceProject { seq, index, .. }
+        | ScalarInst::BoundCheck { seq, index, .. } => {
+            add(seq);
+            add(index);
+        }
+        ScalarInst::ViewConstruct {
+            source, start, end, ..
+        } => {
+            add(source);
+            add(start);
+            add(end);
+        }
+        ScalarInst::Select {
+            condition,
+            when_true,
+            when_false,
+            ..
+        } => {
+            add(condition);
+            add(when_true);
+            add(when_false);
+        }
+        ScalarInst::SequenceReplace {
+            source,
+            index,
+            element,
+            ..
+        } => {
+            add(source);
+            add(index);
+            add(element);
+        }
+        ScalarInst::SequenceCopy {
+            destination,
+            dst_at,
+            source,
+            src_at,
+            len,
+            ..
+        } => {
+            add(destination);
+            add(dst_at);
+            add(source);
+            add(src_at);
+            add(len);
+        }
+        ScalarInst::Sequence(nested) => {
+            for inst in flatten_scalar(nested) {
+                scalar_inst_uses(inst, uses);
+            }
+        }
+        ScalarInst::Call { args, .. } => uses.extend(args.iter().cloned()),
+    }
+}
+
 /// Build every scalar function into any Cranelift module realization.
 fn declare_and_build<M>(
     module: &mut M,
     scalar: &ScalarModule,
     call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
+    loop_region_plans: &BTreeMap<String, CraneliftLoopRegionPlan>,
     reclaim_call_regions: bool,
 ) -> Result<std::collections::BTreeMap<String, cranelift_module::FuncId>, String>
 where
@@ -2592,7 +3014,7 @@ where
 {
     use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
     use cranelift_codegen::ir::immediates::Ieee64;
-    use cranelift_codegen::ir::{types, AbiParam, BlockArg, InstBuilder, MemFlagsData, Value};
+    use cranelift_codegen::ir::{AbiParam, BlockArg, InstBuilder, MemFlagsData, Value, types};
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
     use cranelift_module::{FuncId, Linkage, Module};
     use mncs_model::SemanticId;
@@ -2629,6 +3051,14 @@ where
         {
             let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fn_ctx);
             let trusted_flags = MemFlagsData::trusted();
+            let loop_plan = if use_regions {
+                loop_region_plans
+                    .get(&function.export_name)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                CraneliftLoopRegionPlan::default()
+            };
             let call_copy_words = if use_regions {
                 function
                     .blocks
@@ -2646,13 +3076,33 @@ where
             } else {
                 None
             };
-            let call_copy_scratch = call_copy_words.map(|words| {
+            let region_copy_words = call_copy_words
+                .into_iter()
+                .chain((loop_plan.scratch_words > 0).then_some(loop_plan.scratch_words))
+                .max();
+            let call_copy_scratch = region_copy_words.map(|words| {
                 builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
                     cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
                     words.max(1).saturating_mul(8),
                     0,
                 ))
             });
+            let mut loop_slots = BTreeMap::new();
+            for header in loop_plan.headers.keys() {
+                let mark =
+                    builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        8,
+                        0,
+                    ));
+                let active =
+                    builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        8,
+                        0,
+                    ));
+                loop_slots.insert(*header, (mark, active));
+            }
             let mut blocks = BTreeMap::new();
             let mut values: BTreeMap<SemanticId, Value> = BTreeMap::new();
             // Value types for boxed-variant decisions during building.
@@ -2757,10 +3207,50 @@ where
                     values.insert(param.id.clone(), value);
                 }
             }
+            let mut edge_blocks = BTreeMap::new();
+            for (edge_key, edge_plan) in &loop_plan.edges {
+                let edge_block = builder.create_block();
+                for _ in &function.blocks[edge_plan.target].params {
+                    builder.append_block_param(edge_block, types::I64);
+                }
+                edge_blocks.insert(*edge_key, edge_block);
+            }
+            let inactive = builder.ins().iconst(types::I64, 0);
+            for (_, active) in loop_slots.values() {
+                builder.ins().stack_store(types::I64, inactive, *active, 0);
+            }
             for (block_index, block) in function.blocks.iter().enumerate() {
                 let clif_block = blocks[&block.id];
                 if block_index != 0 {
                     builder.switch_to_block(clif_block);
+                }
+                if let Some((mark_slot, active_slot)) = loop_slots.get(&block_index) {
+                    let active = builder
+                        .ins()
+                        .stack_load(types::I64, types::I64, *active_slot, 0);
+                    let is_active = builder.ins().icmp_imm_s(IntCC::NotEqual, active, 0);
+                    let capture = builder.create_block();
+                    let ready = builder.create_block();
+                    builder.ins().brif(
+                        is_active,
+                        ready,
+                        &[] as &[BlockArg],
+                        capture,
+                        &[] as &[BlockArg],
+                    );
+                    builder.switch_to_block(capture);
+                    let cursor = cell_libcall(module, builder.func, "mncs_cell_cursor");
+                    let mark_call = builder.ins().call(cursor, &[]);
+                    let mark = builder.inst_results(mark_call)[0];
+                    builder.ins().stack_store(types::I64, mark, *mark_slot, 0);
+                    let active = builder.ins().iconst(types::I64, 1);
+                    builder
+                        .ins()
+                        .stack_store(types::I64, active, *active_slot, 0);
+                    builder.ins().jump(ready, &[]);
+                    builder.switch_to_block(ready);
+                    builder.seal_block(capture);
+                    builder.seal_block(ready);
                 }
                 for inst in flatten_scalar(&block.insts) {
                     match inst {
@@ -3773,8 +4263,11 @@ where
                                         builder.ins().ishl_imm_s(idx_v, 3),
                                     )
                                 }
-                                            mncs_model::SequenceBound::Param(_) | mncs_model::SequenceBound::UpToParam(_) => unreachable!("generic SequenceBound must be specialized before backend lowering"),
-};
+                                mncs_model::SequenceBound::Param(_)
+                                | mncs_model::SequenceBound::UpToParam(_) => unreachable!(
+                                    "generic SequenceBound must be specialized before backend lowering"
+                                ),
+                            };
                             let addr = builder.ins().iadd(base, offset);
                             // Slot access goes through the shared libcalls:
                             // addresses are canonical arena offsets, never
@@ -3795,8 +4288,11 @@ where
                                 mncs_model::SequenceBound::UpTo(_) => {
                                     builder.ins().ushr_imm_u(values[seq], 32)
                                 }
-                                            mncs_model::SequenceBound::Param(_) | mncs_model::SequenceBound::UpToParam(_) => unreachable!("generic SequenceBound must be specialized before backend lowering"),
-};
+                                mncs_model::SequenceBound::Param(_)
+                                | mncs_model::SequenceBound::UpToParam(_) => unreachable!(
+                                    "generic SequenceBound must be specialized before backend lowering"
+                                ),
+                            };
                             values.insert(dest.id.clone(), produced);
                         }
                         ScalarInst::ViewConstruct {
@@ -3816,8 +4312,11 @@ where
                                 mncs_model::SequenceBound::UpTo(_) => {
                                     builder.ins().ushr_imm_u(values[source], 32)
                                 }
-                                            mncs_model::SequenceBound::Param(_) | mncs_model::SequenceBound::UpToParam(_) => unreachable!("generic SequenceBound must be specialized before backend lowering"),
-};
+                                mncs_model::SequenceBound::Param(_)
+                                | mncs_model::SequenceBound::UpToParam(_) => unreachable!(
+                                    "generic SequenceBound must be specialized before backend lowering"
+                                ),
+                            };
                             let span = builder.ins().isub(end_v, start_v);
                             let gt = builder
                                 .ins()
@@ -3846,8 +4345,11 @@ where
                                     let mask = builder.ins().iconst(types::I64, 4_294_967_295);
                                     builder.ins().band(values[source], mask)
                                 }
-                                            mncs_model::SequenceBound::Param(_) | mncs_model::SequenceBound::UpToParam(_) => unreachable!("generic SequenceBound must be specialized before backend lowering"),
-};
+                                mncs_model::SequenceBound::Param(_)
+                                | mncs_model::SequenceBound::UpToParam(_) => unreachable!(
+                                    "generic SequenceBound must be specialized before backend lowering"
+                                ),
+                            };
                             let scaled = builder.ins().ishl_imm_s(start_v, 3);
                             let addr = builder.ins().iadd(base, scaled);
                             let lo = builder.ins().band_imm_u(addr, 4_294_967_295);
@@ -4007,10 +4509,6 @@ where
                                             .to_owned()
                                     })?;
                                     let words = crate::lower::flatten_words(shape);
-                                    let zero = builder.ins().iconst(types::I64, 0);
-                                    for word in 0..words {
-                                        clif_scratch_store(&mut builder, scratch, word, zero);
-                                    }
                                     let flattened = clif_flatten_cell(
                                         module,
                                         &mut builder,
@@ -4060,7 +4558,10 @@ where
                         builder.ins().return_(&[]);
                     }
                     ScalarTerm::Jump { target, args } => {
-                        let dest = blocks[target];
+                        let dest = edge_blocks
+                            .get(&(block_index, 0))
+                            .copied()
+                            .unwrap_or(blocks[target]);
                         let arg_values: Vec<BlockArg> = args
                             .iter()
                             .map(|arg| BlockArg::Value(values[arg]))
@@ -4076,6 +4577,14 @@ where
                     } => {
                         let cond_v = values[cond];
                         let nz = builder.ins().icmp_imm_s(IntCC::NotEqual, cond_v, 0);
+                        let then_dest = edge_blocks
+                            .get(&(block_index, 0))
+                            .copied()
+                            .unwrap_or(blocks[then_target]);
+                        let else_dest = edge_blocks
+                            .get(&(block_index, 1))
+                            .copied()
+                            .unwrap_or(blocks[else_target]);
                         let then_values: Vec<BlockArg> = then_args
                             .iter()
                             .map(|arg| BlockArg::Value(values[arg]))
@@ -4084,18 +4593,79 @@ where
                             .iter()
                             .map(|arg| BlockArg::Value(values[arg]))
                             .collect();
-                        builder.ins().brif(
-                            nz,
-                            blocks[then_target],
-                            &then_values,
-                            blocks[else_target],
-                            &else_values,
-                        );
+                        builder
+                            .ins()
+                            .brif(nz, then_dest, &then_values, else_dest, &else_values);
                     }
                     ScalarTerm::Fail => {
                         builder.ins().jump(fail, &[]);
                     }
                 }
+            }
+            for ((source, edge_index), edge_plan) in &loop_plan.edges {
+                let edge_block = edge_blocks[&(*source, *edge_index)];
+                builder.switch_to_block(edge_block);
+                let mut forwarded = builder.block_params(edge_block).to_vec();
+                if let Some(header) = edge_plan.backedge_header {
+                    let header_plan = &loop_plan.headers[&header];
+                    let total_words = header_plan
+                        .copies
+                        .iter()
+                        .map(|(_, shape)| crate::lower::flatten_words(shape))
+                        .fold(0u32, u32::saturating_add);
+                    if total_words > 0 {
+                        let scratch = call_copy_scratch.ok_or_else(|| {
+                            "Cranelift loop-region copy has no bounded scratch slot".to_owned()
+                        })?;
+                        let mut base = 0;
+                        for (parameter_index, shape) in &header_plan.copies {
+                            let flattened = clif_flatten_cell(
+                                module,
+                                &mut builder,
+                                forwarded[*parameter_index],
+                                shape,
+                                scratch,
+                                base,
+                            )?;
+                            let expected = crate::lower::flatten_words(shape);
+                            if flattened != expected {
+                                return Err(format!(
+                                    "loop carried-cell scratch mismatch: flattened {flattened} word(s), expected {expected}"
+                                ));
+                            }
+                            base = base.saturating_add(expected);
+                        }
+                    }
+                    let (mark_slot, _) = loop_slots.get(&header).ok_or_else(|| {
+                        "Cranelift loop-region backedge has no activation mark".to_owned()
+                    })?;
+                    let mark = builder
+                        .ins()
+                        .stack_load(types::I64, types::I64, *mark_slot, 0);
+                    let reset = cell_libcall(module, builder.func, "mncs_cell_reset");
+                    builder.ins().call(reset, &[mark]);
+                    if total_words > 0 {
+                        let scratch = call_copy_scratch.expect("scratch checked above");
+                        let mut base = 0;
+                        for (parameter_index, shape) in &header_plan.copies {
+                            forwarded[*parameter_index] =
+                                clif_rebuild_cell(module, &mut builder, shape, scratch, base)?;
+                            base = base.saturating_add(crate::lower::flatten_words(shape));
+                        }
+                    }
+                }
+                for header in &edge_plan.exited_headers {
+                    let (_, active_slot) = loop_slots.get(header).ok_or_else(|| {
+                        "Cranelift loop-region exit has no activation flag".to_owned()
+                    })?;
+                    let inactive = builder.ins().iconst(types::I64, 0);
+                    builder
+                        .ins()
+                        .stack_store(types::I64, inactive, *active_slot, 0);
+                }
+                let destination = blocks[&function.blocks[edge_plan.target].id];
+                let arguments: Vec<BlockArg> = forwarded.into_iter().map(BlockArg::Value).collect();
+                builder.ins().jump(destination, &arguments);
             }
             builder.switch_to_block(fail);
             let one = builder.ins().iconst(types::I32, 1);
@@ -4137,8 +4707,8 @@ fn normalize_one(
     bits: u16,
     signed: bool,
 ) -> cranelift_codegen::ir::Value {
-    use cranelift_codegen::ir::types;
     use cranelift_codegen::ir::InstBuilder;
+    use cranelift_codegen::ir::types;
     if bits >= 64 {
         return value;
     }
@@ -4176,6 +4746,21 @@ static JIT_OOB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// arena install alongside [`JIT_OOB`].
 static JIT_EXHAUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Logical arena counters used by the bounded-loop regression and optional
+/// per-call diagnostics. They are updated only in tests or when the
+/// telemetry environment flag is enabled.
+static JIT_ARENA_PEAK_BYTES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static JIT_ARENA_ALLOCATED_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static JIT_ARENA_RESET_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static JIT_ARENA_RECLAIMED_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static JIT_ARENA_TELEMETRY_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static JIT_CELL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Attributed failure detail recorded by the JIT host calls (WEB-P-012):
 /// the failed request size and arena state, so exhaustion reports bytes
 /// instead of internals. Cleared on each arena install; drained once per
@@ -4206,7 +4791,7 @@ extern "C" fn host_cell_alloc(bytes: u64) -> u64 {
         let Some(end) = base.checked_add(bytes) else {
             JIT_EXHAUSTED.store(true, std::sync::atomic::Ordering::Relaxed);
             record_jit_diagnosis(format!(
-                "MNCS_RSRC_EXHAUSTED cranelift JIT canonical arena exhausted: requested {bytes} byte(s), {} of {} byte(s) used; bounded loops and unsupported call-result shapes may retain bump-only allocations",
+                "MNCS_RSRC_EXHAUSTED cranelift JIT canonical arena exhausted: requested {bytes} byte(s), {} of {} byte(s) used; ineligible loops and unsupported call-result shapes may retain bump-only allocations",
                 arena.len(),
                 CRANELIFT_ARENA_BYTES
             ));
@@ -4215,13 +4800,17 @@ extern "C" fn host_cell_alloc(bytes: u64) -> u64 {
         if end > CRANELIFT_ARENA_BYTES {
             JIT_EXHAUSTED.store(true, std::sync::atomic::Ordering::Relaxed);
             record_jit_diagnosis(format!(
-                "MNCS_RSRC_EXHAUSTED cranelift JIT canonical arena exhausted: requested {bytes} byte(s), {} of {} byte(s) used; bounded loops and unsupported call-result shapes may retain bump-only allocations",
+                "MNCS_RSRC_EXHAUSTED cranelift JIT canonical arena exhausted: requested {bytes} byte(s), {} of {} byte(s) used; ineligible loops and unsupported call-result shapes may retain bump-only allocations",
                 arena.len(),
                 CRANELIFT_ARENA_BYTES
             ));
             return u64::MAX;
         }
         arena.resize(end as usize, 0);
+        if cfg!(test) || JIT_ARENA_TELEMETRY_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+            JIT_ARENA_ALLOCATED_BYTES.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+            JIT_ARENA_PEAK_BYTES.fetch_max(end as usize, std::sync::atomic::Ordering::Relaxed);
+        }
         base
     })
 }
@@ -4261,7 +4850,16 @@ extern "C" fn host_cell_cursor() -> u64 {
 /// callback runs; caller-owned cells always precede the mark.
 extern "C" fn host_cell_reset(mark: u64) {
     with_jit_arena(|arena| match usize::try_from(mark) {
-        Ok(mark) if mark <= arena.len() => arena.truncate(mark),
+        Ok(mark) if mark <= arena.len() => {
+            if cfg!(test) || JIT_ARENA_TELEMETRY_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                let reclaimed = arena.len() - mark;
+                JIT_ARENA_RESET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                JIT_ARENA_RECLAIMED_BYTES
+                    .fetch_add(reclaimed as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            arena.truncate(mark)
+        }
         _ => flag_slot_oob(arena.len(), mark, 0),
     });
 }
@@ -4478,9 +5076,18 @@ struct JitSession {
 }
 
 impl JitSession {
+    #[cfg(test)]
     fn new(
         scalar: &ScalarModule,
         call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
+    ) -> Result<Self, String> {
+        Self::new_with_loop_regions(scalar, call_copy_shapes, &BTreeMap::new())
+    }
+
+    fn new_with_loop_regions(
+        scalar: &ScalarModule,
+        call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
+        loop_region_plans: &BTreeMap<String, CraneliftLoopRegionPlan>,
     ) -> Result<Self, String> {
         use cranelift_jit::{JITBuilder, JITModule};
 
@@ -4500,7 +5107,13 @@ impl JitSession {
             jit_builder.symbol("mncs_slot_load64", host_slot_load64 as *const u8);
         }
         let mut module = JITModule::new(jit_builder);
-        let declared = declare_and_build(&mut module, scalar, call_copy_shapes, true)?;
+        let declared = declare_and_build(
+            &mut module,
+            scalar,
+            call_copy_shapes,
+            loop_region_plans,
+            true,
+        )?;
         let host_trampolines = declare_host_trampolines(&mut module, scalar, &declared)?;
         module
             .finalize_definitions()
@@ -4523,6 +5136,17 @@ impl JitSession {
         raw_args: &[i64],
         entry_depth: i64,
     ) -> Result<(ExecutionStatus, i128), String> {
+        let arena_telemetry = std::env::var_os("MNCS_CRANELIFT_ARENA_TELEMETRY").is_some();
+        if arena_telemetry {
+            JIT_ARENA_PEAK_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+            JIT_ARENA_ALLOCATED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+            JIT_ARENA_RESET_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+            JIT_ARENA_RECLAIMED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+            JIT_ARENA_TELEMETRY_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+            with_jit_arena(|arena| {
+                JIT_ARENA_PEAK_BYTES.fetch_max(arena.len(), std::sync::atomic::Ordering::Relaxed);
+            });
+        }
         // Module symbols follow the native-symbol rule (`fn main` is
         // defined as `mncs_main`); the request carries the MNCS name.
         let symbol = crate::support::c_symbol(function_name);
@@ -4630,6 +5254,19 @@ impl JitSession {
                 }
             }
         }
+        if arena_telemetry {
+            let final_bytes = with_jit_arena(|arena| arena.len());
+            let peak_bytes = JIT_ARENA_PEAK_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+            let allocated_bytes =
+                JIT_ARENA_ALLOCATED_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+            let reclaimed_bytes =
+                JIT_ARENA_RECLAIMED_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+            let resets = JIT_ARENA_RESET_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+            JIT_ARENA_TELEMETRY_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
+            eprintln!(
+                "MNCS_CRANELIFT_ARENA_TELEMETRY export={symbol} peak_live_bytes={peak_bytes} allocated_bytes={allocated_bytes} reclaimed_bytes={reclaimed_bytes} resets={resets} final_bytes={final_bytes} arena_cap_bytes={CRANELIFT_ARENA_BYTES}"
+            );
+        }
         // Native status protocol: 0 is returned, 3 is call-depth fuel
         // exhaustion (RFC 0047 §5, matching the reference interpreters'
         // BudgetExhausted), and 1 (plus the 2 initializer, which the callee
@@ -4658,7 +5295,7 @@ fn declare_host_trampolines<M>(
 where
     M: cranelift_module::Module,
 {
-    use cranelift_codegen::ir::{types, AbiParam, InstBuilder, MemFlagsData};
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, types};
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
     use cranelift_module::{Linkage, Module};
 
@@ -4764,7 +5401,8 @@ pub fn prepare_stateful_session(
         );
     }
     let copy_shapes = call_result_copy_shapes(&payload.program, &payload.ssa, &names);
-    let jit = JitSession::new(&scalar, &copy_shapes)?;
+    let loop_regions = cranelift_loop_region_plans(&payload.program, &payload.ssa, &names, &scalar);
+    let jit = JitSession::new_with_loop_regions(&scalar, &copy_shapes, &loop_regions)?;
     Ok(CraneliftStatefulSession {
         artifact,
         scalar,
@@ -4786,7 +5424,7 @@ impl CraneliftStatefulSession {
         ) {
             Ok(entry) => entry,
             Err(reason) => {
-                return execution_failure(result, ExecutionStatus::InvalidRequest, reason)
+                return execution_failure(result, ExecutionStatus::InvalidRequest, reason);
             }
         };
         let Some(contract) = crate::support::entry_value_contract(
@@ -4911,12 +5549,16 @@ mod arena_configuration_tests {
                 .map(String::as_str),
             Some("1073741824")
         );
-        assert!(configuration
-            .assumptions
-            .iter()
-            .any(|assumption| assumption.contains("bounded 1024 MiB canonical cell arena")));
+        assert!(
+            configuration
+                .assumptions
+                .iter()
+                .any(|assumption| assumption.contains("bounded 1024 MiB canonical cell arena"))
+        );
         assert!(configuration.assumptions.iter().any(|assumption| {
-            assumption.contains("eligible internal calls rewind temporary cell allocations")
+            assumption.contains(
+                "eligible internal calls and finite-shaped bounded natural loops rewind temporary cell allocations"
+            )
         }));
     }
 }
@@ -5042,6 +5684,7 @@ mod call_region_tests {
 
     #[test]
     fn jit_call_regions_reclaim_temporaries_and_rebase_nested_results() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
         let integer = ScalarTy::Int(IntegerType {
             bits: 64,
             signed: false,
@@ -5193,5 +5836,249 @@ mod call_region_tests {
             assert_eq!(run.status, ExecutionStatus::Returned);
             assert_eq!(run.value, 42);
         }
+    }
+}
+
+#[cfg(test)]
+mod loop_region_tests {
+    use super::*;
+    use crate::composite::SlotWidth;
+    use crate::lower::CopyShape;
+    use crate::promises::LoweringPromise;
+    use crate::scalar::{ScalarBlock, ScalarValue};
+    use mncs_model::{
+        ArithmeticIntent, BackendPromise, BackendPromiseDecision, IntegerType, SemanticId,
+    };
+
+    fn id(text: &str) -> SemanticId {
+        SemanticId(text.to_owned())
+    }
+
+    fn value(name: &str, ty: ScalarTy) -> ScalarValue {
+        ScalarValue { id: id(name), ty }
+    }
+
+    fn wrapping_promise(subject: &SemanticId) -> Box<LoweringPromise> {
+        Box::new(LoweringPromise {
+            decision: BackendPromiseDecision::evaluate(
+                BackendPromise::WrappingArithmetic,
+                subject,
+                &[],
+            ),
+            attribute: None,
+        })
+    }
+
+    fn loop_module() -> (ScalarModule, BTreeMap<SemanticId, CopyShape>) {
+        let u64_ty = ScalarTy::Int(IntegerType {
+            bits: 64,
+            signed: false,
+        });
+        let zero = value("entry.zero", u64_ty);
+        let one = value("entry.one", u64_ty);
+        let bound = value("entry.bound", u64_ty);
+        let seed = value("entry.seed", ScalarTy::Cell);
+        let header_index = value("header.index", u64_ty);
+        let header_carry = value("header.carry", ScalarTy::Cell);
+        let header_dead = value("header.dead", ScalarTy::Cell);
+        let header_bound = value("header.bound", u64_ty);
+        let condition = value("header.condition", ScalarTy::Bool);
+        let body_index = value("body.index", u64_ty);
+        let body_carry = value("body.carry", ScalarTy::Cell);
+        let body_dead = value("body.dead", ScalarTy::Cell);
+        let body_bound = value("body.bound", u64_ty);
+        let next_index = value("body.next_index", u64_ty);
+        let next_carry = value("body.next_carry", ScalarTy::Cell);
+        let loaded_carry = value("body.loaded_carry", u64_ty);
+        let done_index = value("done.index", u64_ty);
+        let subject = id("body.increment");
+        let function = ScalarFunction {
+            export_name: "mncs_loop_arena_regression".to_owned(),
+            params: Vec::new(),
+            result: done_index.clone(),
+            blocks: vec![
+                ScalarBlock {
+                    id: id("entry"),
+                    params: Vec::new(),
+                    insts: vec![
+                        ScalarInst::Const {
+                            dest: zero.clone(),
+                            value: 0,
+                        },
+                        ScalarInst::Const {
+                            dest: one.clone(),
+                            value: 1,
+                        },
+                        ScalarInst::Const {
+                            dest: bound.clone(),
+                            value: 1_024,
+                        },
+                        ScalarInst::CellAlloc {
+                            dest: seed.clone(),
+                            bytes: 8 * 1_024,
+                        },
+                    ],
+                    term: ScalarTerm::Jump {
+                        target: id("header"),
+                        args: vec![
+                            zero.id.clone(),
+                            seed.id.clone(),
+                            seed.id.clone(),
+                            bound.id.clone(),
+                        ],
+                    },
+                },
+                ScalarBlock {
+                    id: id("header"),
+                    params: vec![
+                        header_index.clone(),
+                        header_carry.clone(),
+                        header_dead.clone(),
+                        header_bound.clone(),
+                    ],
+                    insts: vec![ScalarInst::Compare {
+                        dest: condition.clone(),
+                        predicate: "lt".to_owned(),
+                        operand: IntegerType {
+                            bits: 64,
+                            signed: false,
+                        },
+                        lhs: header_index.id.clone(),
+                        rhs: header_bound.id.clone(),
+                    }],
+                    term: ScalarTerm::Branch {
+                        cond: condition.id.clone(),
+                        then_target: id("body"),
+                        then_args: vec![
+                            header_index.id.clone(),
+                            header_carry.id.clone(),
+                            header_dead.id.clone(),
+                            header_bound.id.clone(),
+                        ],
+                        else_target: id("done"),
+                        else_args: vec![header_index.id.clone()],
+                    },
+                },
+                ScalarBlock {
+                    id: id("body"),
+                    params: vec![
+                        body_index.clone(),
+                        body_carry.clone(),
+                        body_dead.clone(),
+                        body_bound.clone(),
+                    ],
+                    insts: vec![
+                        ScalarInst::Integer {
+                            dest: next_index.clone(),
+                            operator: "add".to_owned(),
+                            intent: ArithmeticIntent::Wrapping,
+                            lhs: body_index.id.clone(),
+                            rhs: one.id.clone(),
+                            promise: wrapping_promise(&subject),
+                        },
+                        ScalarInst::CellLoad {
+                            dest: loaded_carry.clone(),
+                            cell: body_carry.id.clone(),
+                            byte_offset: 0,
+                            width: SlotWidth::W64,
+                        },
+                        ScalarInst::CellAlloc {
+                            dest: next_carry.clone(),
+                            bytes: 8 * 1_024,
+                        },
+                        ScalarInst::CellStore {
+                            cell: next_carry.id.clone(),
+                            byte_offset: 0,
+                            width: SlotWidth::W64,
+                            value: loaded_carry.id.clone(),
+                        },
+                    ],
+                    term: ScalarTerm::Jump {
+                        target: id("header"),
+                        args: vec![
+                            next_index.id.clone(),
+                            next_carry.id.clone(),
+                            body_dead.id.clone(),
+                            body_bound.id.clone(),
+                        ],
+                    },
+                },
+                ScalarBlock {
+                    id: id("done"),
+                    params: vec![done_index.clone()],
+                    insts: Vec::new(),
+                    term: ScalarTerm::Return {
+                        value: done_index.id.clone(),
+                    },
+                },
+            ],
+            promises: Vec::new(),
+            promise_decisions: Vec::new(),
+        };
+        let shape = CopyShape::Lanes {
+            count: 1_024,
+            stride_bytes: 8,
+            element: Box::new(CopyShape::Word(SlotWidth::W64)),
+        };
+        let module = ScalarModule {
+            functions: vec![function],
+            unsupported: Vec::new(),
+            features: vec!["canonical_composite_cells".to_owned()],
+            promise_decisions: Vec::new(),
+        };
+        (
+            module,
+            BTreeMap::from([(header_carry.id, shape.clone()), (header_dead.id, shape)]),
+        )
+    }
+
+    fn reset_arena_metrics() {
+        JIT_ARENA_PEAK_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_ALLOCATED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_RESET_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_RECLAIMED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        clear_jit_failure_state();
+        with_jit_arena(|arena| arena.clear());
+    }
+
+    #[test]
+    fn jit_bounded_loop_reclaims_carried_cells_and_preserves_result() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
+        let (scalar, shapes) = loop_module();
+        let function = &scalar.functions[0];
+        let plan = plan_scalar_loop_regions(function, &shapes);
+        assert!(plan.headers.contains_key(&1));
+        assert!(plan.edges.contains_key(&(2, 0)));
+        assert_eq!(plan.scratch_words, 1_024);
+        assert_eq!(plan.headers[&1].copies.len(), 1);
+        assert_eq!(plan.headers[&1].copies[0].0, 1);
+
+        reset_arena_metrics();
+        let loop_plans = BTreeMap::from([(function.export_name.clone(), plan)]);
+        let mut session = JitSession::new_with_loop_regions(&scalar, &BTreeMap::new(), &loop_plans)
+            .expect("build JIT with bounded-loop reclamation");
+        let (status, returned) = session
+            .call("mncs_loop_arena_regression", &[], 0)
+            .expect("execute bounded-loop regression");
+        assert_eq!(status, ExecutionStatus::Returned);
+        assert_eq!(returned, 1_024);
+        assert!(!JIT_OOB.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!JIT_EXHAUSTED.load(std::sync::atomic::Ordering::Relaxed));
+
+        let peak = JIT_ARENA_PEAK_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        let allocated = JIT_ARENA_ALLOCATED_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        let resets = JIT_ARENA_RESET_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let reclaimed = JIT_ARENA_RECLAIMED_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(resets, 1_024);
+        assert!(peak <= 24 * 1_024, "peak arena usage was {peak} bytes");
+        assert!(allocated >= 16 * 1024 * 1024, "allocated {allocated} bytes");
+        assert!(
+            reclaimed >= 16 * 1024 * 1024 - 8 * 1_024,
+            "reclaimed {reclaimed} bytes"
+        );
+        assert_eq!(with_jit_arena(|arena| arena.len()), 16 * 1_024);
+        eprintln!(
+            "loop arena telemetry: peak_bytes={peak} allocated_bytes={allocated} reclaimed_bytes={reclaimed} resets={resets}"
+        );
     }
 }
