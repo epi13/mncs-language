@@ -2051,8 +2051,15 @@ fn jit_execute_with_arguments(
         );
     }
     let copy_shapes = call_result_copy_shapes(&payload.program, &payload.ssa, &names);
+    let graph_shapes =
+        call_result_graph_shapes(&payload.program, &payload.ssa, &names, &copy_shapes);
     let loop_regions = cranelift_loop_region_plans(&payload.program, &payload.ssa, &names, &scalar);
-    let mut session = JitSession::new_with_loop_regions(&scalar, &copy_shapes, &loop_regions)?;
+    let mut session = JitSession::new_with_loop_regions_and_graph_shapes(
+        &scalar,
+        &copy_shapes,
+        &loop_regions,
+        &graph_shapes,
+    )?;
     session.call(function_name, raw_args, entry_depth)
 }
 
@@ -2173,6 +2180,9 @@ fn aot_object_bytes_with_loop_regions(
         call_copy_shapes,
         loop_region_plans,
         reclaim_call_regions,
+        true,
+        false,
+        &BTreeMap::new(),
     )?;
     let product = object_module.finish();
     let mut written = Vec::new();
@@ -2247,10 +2257,22 @@ fn cell_libcall<M: cranelift_module::Module>(
         "mncs_cell_reset" => {
             sig.params.push(AbiParam::new(types::I64));
         }
+        "mncs_cell_rebase_graph" => {
+            sig.params.push(AbiParam::new(types::I64));
+            sig.params.push(AbiParam::new(types::I64));
+            sig.params.push(AbiParam::new(types::I64));
+            sig.params.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+        }
         "mncs_cell_cursor" => {
             sig.returns.push(AbiParam::new(types::I64));
         }
         "mncs_cell_alloc" | "mncs_slot_load32" | "mncs_slot_load64" => {
+            sig.params.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+        }
+        "mncs_cell_alloc_profiled" => {
+            sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));
             sig.returns.push(AbiParam::new(types::I64));
         }
@@ -2260,6 +2282,27 @@ fn cell_libcall<M: cranelift_module::Module>(
         .declare_function(name, Linkage::Import, &sig)
         .expect("declare cell libcall");
     module.declare_func_in_func(id, func)
+}
+
+/// Emit one canonical-cell allocation, optionally tagged with its source
+/// instruction for the opt-in live-arena diagnostic.
+fn clif_cell_alloc<M: cranelift_module::Module>(
+    module: &mut M,
+    builder: &mut cranelift_frontend::FunctionBuilder<'_>,
+    bytes: u64,
+    site: Option<u32>,
+) -> cranelift_codegen::ir::Value {
+    use cranelift_codegen::ir::{InstBuilder, types};
+    let bytes = builder.ins().iconst(types::I64, bytes as i64);
+    let call = if let Some(site) = site {
+        let callee = cell_libcall(module, builder.func, "mncs_cell_alloc_profiled");
+        let site = builder.ins().iconst(types::I64, i64::from(site));
+        builder.ins().call(callee, &[bytes, site])
+    } else {
+        let callee = cell_libcall(module, builder.func, "mncs_cell_alloc");
+        builder.ins().call(callee, &[bytes])
+    };
+    builder.inst_results(call)[0]
 }
 
 fn clif_slot_load<M: cranelift_module::Module>(
@@ -2470,18 +2513,16 @@ fn clif_rebuild_cell<M: cranelift_module::Module>(
     shape: &crate::lower::CopyShape,
     scratch: cranelift_codegen::ir::StackSlot,
     base: u32,
+    allocation_site: Option<u32>,
 ) -> Result<cranelift_codegen::ir::Value, String> {
     use crate::lower::CopyShape;
     use cranelift_codegen::ir::condcodes::IntCC;
-    use cranelift_codegen::ir::{BlockArg, InstBuilder, types};
+    use cranelift_codegen::ir::{BlockArg, InstBuilder};
     match shape {
         CopyShape::Word(_) => Ok(clif_scratch_load(builder, scratch, base)),
         CopyShape::Record(fields) => {
             let bytes = crate::lower::cell_bytes(shape);
-            let alloc = cell_libcall(module, builder.func, "mncs_cell_alloc");
-            let bytes = builder.ins().iconst(types::I64, i64::from(bytes));
-            let call = builder.ins().call(alloc, &[bytes]);
-            let cell = builder.inst_results(call)[0];
+            let cell = clif_cell_alloc(module, builder, u64::from(bytes), allocation_site);
             let mut used = 0;
             for (index, (width, nested)) in fields.iter().enumerate() {
                 match nested {
@@ -2494,8 +2535,14 @@ fn clif_rebuild_cell<M: cranelift_module::Module>(
                         // The first scratch word is the old reference. It is
                         // intentionally ignored; the rebuilt child is new.
                         used += 1;
-                        let child =
-                            clif_rebuild_cell(module, builder, nested, scratch, base + used)?;
+                        let child = clif_rebuild_cell(
+                            module,
+                            builder,
+                            nested,
+                            scratch,
+                            base + used,
+                            allocation_site,
+                        )?;
                         clif_slot_store(module, builder, cell, index as u32 * 8, *width, child);
                         used += crate::lower::flatten_words(nested);
                     }
@@ -2506,10 +2553,7 @@ fn clif_rebuild_cell<M: cranelift_module::Module>(
         CopyShape::Finite(variants) => {
             let tag = clif_scratch_load(builder, scratch, base);
             let bytes = crate::lower::cell_bytes(shape);
-            let alloc = cell_libcall(module, builder.func, "mncs_cell_alloc");
-            let bytes = builder.ins().iconst(types::I64, i64::from(bytes));
-            let call = builder.ins().call(alloc, &[bytes]);
-            let cell = builder.inst_results(call)[0];
+            let cell = clif_cell_alloc(module, builder, u64::from(bytes), allocation_site);
             clif_slot_store(
                 module,
                 builder,
@@ -2550,6 +2594,7 @@ fn clif_rebuild_cell<M: cranelift_module::Module>(
                                 nested,
                                 scratch,
                                 base + 1 + used,
+                                allocation_site,
                             )?;
                             clif_slot_store(module, builder, cell, offset, *width, child);
                             used += crate::lower::flatten_words(nested);
@@ -2568,10 +2613,7 @@ fn clif_rebuild_cell<M: cranelift_module::Module>(
             element,
         } => {
             let bytes = crate::lower::cell_bytes(shape);
-            let alloc = cell_libcall(module, builder.func, "mncs_cell_alloc");
-            let bytes = builder.ins().iconst(types::I64, i64::from(bytes));
-            let call = builder.ins().call(alloc, &[bytes]);
-            let cell = builder.inst_results(call)[0];
+            let cell = clif_cell_alloc(module, builder, u64::from(bytes), allocation_site);
             let lane_width = match element.as_ref() {
                 CopyShape::Word(width) => *width,
                 _ => crate::composite::SlotWidth::W64,
@@ -2587,8 +2629,14 @@ fn clif_rebuild_cell<M: cranelift_module::Module>(
                     }
                     nested => {
                         used += 1;
-                        let child =
-                            clif_rebuild_cell(module, builder, nested, scratch, base + used)?;
+                        let child = clif_rebuild_cell(
+                            module,
+                            builder,
+                            nested,
+                            scratch,
+                            base + used,
+                            allocation_site,
+                        )?;
                         clif_slot_store(module, builder, cell, offset, lane_width, child);
                         used += crate::lower::flatten_words(nested);
                     }
@@ -2630,6 +2678,388 @@ struct CraneliftLoopEdgePlan {
 // with many loops cannot turn arena reclamation into a JIT code-size spike.
 const CRANELIFT_LOOP_COPY_WORD_CAP: u32 = 8_192;
 const CRANELIFT_LOOP_FUNCTION_COPY_WORD_CAP: u32 = 8_192;
+
+/// Return the source values used by each block, including values forwarded
+/// through live destination block parameters. A malformed CFG returns None
+/// so callers can keep the existing conservative allocation behavior.
+fn scalar_block_live_values(function: &ScalarFunction) -> Option<Vec<BTreeSet<SemanticId>>> {
+    let block_count = function.blocks.len();
+    let mut indices = BTreeMap::new();
+    for (index, block) in function.blocks.iter().enumerate() {
+        if indices.insert(block.id.clone(), index).is_some() {
+            return None;
+        }
+    }
+
+    let mut successors: Vec<Vec<(usize, Vec<SemanticId>)>> = vec![Vec::new(); block_count];
+    for (index, block) in function.blocks.iter().enumerate() {
+        let mut add_edge = |target: &SemanticId, arguments: &[SemanticId]| -> bool {
+            let Some(target_index) = indices.get(target).copied() else {
+                return false;
+            };
+            if arguments.len() != function.blocks[target_index].params.len() {
+                return false;
+            }
+            successors[index].push((target_index, arguments.to_vec()));
+            true
+        };
+        let valid = match &block.term {
+            ScalarTerm::Return { .. } | ScalarTerm::Fail => true,
+            ScalarTerm::Jump { target, args } => add_edge(target, args),
+            ScalarTerm::Branch {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => add_edge(then_target, then_args) && add_edge(else_target, else_args),
+        };
+        if !valid {
+            return None;
+        }
+    }
+
+    let mut live_values: Vec<BTreeSet<SemanticId>> = function
+        .blocks
+        .iter()
+        .map(|block| {
+            let mut uses = BTreeSet::new();
+            for inst in flatten_scalar(&block.insts) {
+                scalar_inst_uses(inst, &mut uses);
+            }
+            match &block.term {
+                ScalarTerm::Return { value } => {
+                    uses.insert(value.clone());
+                }
+                ScalarTerm::Branch { cond, .. } => {
+                    uses.insert(cond.clone());
+                }
+                ScalarTerm::Jump { .. } | ScalarTerm::Fail => {}
+            }
+            uses
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (source, edges) in successors.iter().enumerate() {
+            for (target, arguments) in edges {
+                for (parameter, argument) in function.blocks[*target].params.iter().zip(arguments) {
+                    if live_values[*target].contains(&parameter.id)
+                        && live_values[source].insert(argument.clone())
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Some(live_values)
+}
+
+/// Return values whose allocations or Cranelift definitions can reach a use
+/// anywhere in the function. Unlike the per-block sets, this follows direct
+/// dominating SSA values across blocks as well as live block parameters.
+fn scalar_function_live_values(function: &ScalarFunction) -> Option<BTreeSet<SemanticId>> {
+    let blocks_live = scalar_block_live_values(function)?;
+    let indices: BTreeMap<SemanticId, usize> = function
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| (block.id.clone(), index))
+        .collect();
+    let mut live: BTreeSet<SemanticId> = blocks_live.into_iter().flatten().collect();
+    loop {
+        let mut changed = false;
+        for block in &function.blocks {
+            let mut add_edge = |target: &SemanticId, arguments: &[SemanticId]| -> bool {
+                let Some(target_index) = indices.get(target).copied() else {
+                    return false;
+                };
+                let params = &function.blocks[target_index].params;
+                if arguments.len() != params.len() {
+                    return false;
+                }
+                for (parameter, argument) in params.iter().zip(arguments) {
+                    if live.contains(&parameter.id) && live.insert(argument.clone()) {
+                        changed = true;
+                    }
+                }
+                true
+            };
+            let valid = match &block.term {
+                ScalarTerm::Return { .. } | ScalarTerm::Fail => true,
+                ScalarTerm::Jump { target, args } => add_edge(target, args),
+                ScalarTerm::Branch {
+                    then_target,
+                    then_args,
+                    else_target,
+                    else_args,
+                    ..
+                } => add_edge(then_target, then_args) && add_edge(else_target, else_args),
+            };
+            drop(add_edge);
+            if !valid {
+                return None;
+            }
+        }
+        if !changed {
+            return Some(live);
+        }
+    }
+}
+
+/// Return a value forwarded to a block parameter. Dead parameters still exist
+/// in Cranelift's current block signatures, so their unused edge arguments are
+/// represented by a harmless zero when the source value itself was elided.
+fn clif_edge_value(
+    builder: &mut cranelift_frontend::FunctionBuilder<'_>,
+    id: &SemanticId,
+    live_values: Option<&BTreeSet<SemanticId>>,
+    values: &BTreeMap<SemanticId, cranelift_codegen::ir::Value>,
+) -> Result<cranelift_codegen::ir::Value, String> {
+    if let Some(value) = values.get(id) {
+        return Ok(*value);
+    }
+    if live_values.is_some_and(|live| !live.contains(id)) {
+        return Ok(builder.ins().iconst(cranelift_codegen::ir::types::I64, 0));
+    }
+    Err(format!("Cranelift missing live block-edge value {id:?}"))
+}
+
+/// Find fixed-size sequence cells that are locally owned and consumed by one
+/// `SequenceReplace`. Those updates may reuse the source cell because no
+/// other instruction, terminator, or edge can observe the prior value.
+fn scalar_sequence_replace_reuse_sources(function: &ScalarFunction) -> BTreeSet<SemanticId> {
+    let block_indices: BTreeMap<SemanticId, usize> = function
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| (block.id.clone(), index))
+        .collect();
+    if block_indices.len() != function.blocks.len() {
+        return BTreeSet::new();
+    }
+
+    let mut incoming: BTreeMap<SemanticId, Vec<SemanticId>> = BTreeMap::new();
+    let mut edge_uses = BTreeSet::new();
+    for block in &function.blocks {
+        let mut add_edge = |target: &SemanticId, arguments: &[SemanticId]| -> bool {
+            let Some(target_index) = block_indices.get(target).copied() else {
+                return false;
+            };
+            let parameters = &function.blocks[target_index].params;
+            if parameters.len() != arguments.len() {
+                return false;
+            }
+            for (parameter, argument) in parameters.iter().zip(arguments) {
+                incoming
+                    .entry(parameter.id.clone())
+                    .or_default()
+                    .push(argument.clone());
+                edge_uses.insert(argument.clone());
+            }
+            true
+        };
+        let valid = match &block.term {
+            ScalarTerm::Return { .. } | ScalarTerm::Fail => true,
+            ScalarTerm::Jump { target, args } => add_edge(target, args),
+            ScalarTerm::Branch {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => add_edge(then_target, then_args) && add_edge(else_target, else_args),
+        };
+        if !valid {
+            return BTreeSet::new();
+        }
+    }
+
+    // A candidate's dependencies are the source cell for SequenceReplace,
+    // or all incoming values for a block parameter. CellAlloc is an owned
+    // root. Requiring every path to remain inside this graph excludes
+    // function inputs and call results, while the reachability check below
+    // rejects closed cycles with no local allocation origin.
+    let mut dependencies: BTreeMap<SemanticId, Vec<SemanticId>> = BTreeMap::new();
+    let mut sizes: BTreeMap<SemanticId, Option<u64>> = BTreeMap::new();
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        if block_index != 0 {
+            for parameter in &block.params {
+                if parameter.ty == ScalarTy::Cell {
+                    dependencies.insert(
+                        parameter.id.clone(),
+                        incoming.get(&parameter.id).cloned().unwrap_or_default(),
+                    );
+                    sizes.insert(parameter.id.clone(), None);
+                }
+            }
+        }
+        for inst in flatten_scalar(&block.insts) {
+            match inst {
+                ScalarInst::CellAlloc { dest, bytes } if dest.ty == ScalarTy::Cell => {
+                    dependencies.insert(dest.id.clone(), Vec::new());
+                    sizes.insert(dest.id.clone(), Some(*bytes));
+                }
+                ScalarInst::SequenceReplace {
+                    dest,
+                    source,
+                    length,
+                    ..
+                } if dest.ty == ScalarTy::Cell => {
+                    dependencies.insert(dest.id.clone(), vec![source.clone()]);
+                    sizes.insert(dest.id.clone(), Some(u64::from(*length) * 8));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let candidates: BTreeSet<SemanticId> = dependencies.keys().cloned().collect();
+    let mut owned = candidates.clone();
+    loop {
+        let next: BTreeSet<SemanticId> = owned
+            .iter()
+            .filter(|id| {
+                dependencies
+                    .get(*id)
+                    .is_some_and(|sources| sources.iter().all(|source| candidates.contains(source)))
+            })
+            .cloned()
+            .collect();
+        if next == owned {
+            break;
+        }
+        owned = next;
+    }
+
+    let allocation_roots: BTreeSet<SemanticId> = function
+        .blocks
+        .iter()
+        .flat_map(|block| flatten_scalar(&block.insts))
+        .filter_map(|inst| match inst {
+            ScalarInst::CellAlloc { dest, .. } if dest.ty == ScalarTy::Cell => {
+                Some(dest.id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let mut reaches_allocation: BTreeSet<SemanticId> = owned
+        .iter()
+        .filter(|id| allocation_roots.contains(*id))
+        .cloned()
+        .collect();
+    loop {
+        let mut changed = false;
+        for id in &owned {
+            if !reaches_allocation.contains(id)
+                && dependencies.get(id).is_some_and(|sources| {
+                    sources
+                        .iter()
+                        .any(|source| reaches_allocation.contains(source))
+                })
+            {
+                reaches_allocation.insert(id.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    owned.retain(|id| reaches_allocation.contains(id));
+
+    loop {
+        let mut changed = false;
+        for id in &owned {
+            if sizes.get(id).is_some_and(Option::is_some) {
+                continue;
+            }
+            let Some(sources) = dependencies.get(id) else {
+                continue;
+            };
+            let source_sizes: Option<Vec<u64>> = sources
+                .iter()
+                .map(|source| sizes.get(source).copied().flatten())
+                .collect();
+            if let Some(source_sizes) = source_sizes {
+                if let Some(first) = source_sizes.first().copied() {
+                    if source_sizes.iter().all(|size| *size == first) {
+                        sizes.insert(id.clone(), Some(first));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut users: BTreeMap<SemanticId, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut replace_sources = BTreeMap::new();
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (inst_index, inst) in flatten_scalar(&block.insts).into_iter().enumerate() {
+            let mut uses = BTreeSet::new();
+            scalar_inst_uses(inst, &mut uses);
+            for id in uses {
+                users.entry(id).or_default().push((block_index, inst_index));
+            }
+            if let ScalarInst::SequenceReplace {
+                source,
+                index,
+                element,
+                length,
+                ..
+            } = inst
+            {
+                replace_sources.insert(
+                    (block_index, inst_index),
+                    (
+                        source.clone(),
+                        index.clone(),
+                        element.clone(),
+                        u64::from(*length) * 8,
+                    ),
+                );
+            }
+        }
+    }
+
+    let mut terminator_uses = BTreeSet::new();
+    for block in &function.blocks {
+        match &block.term {
+            ScalarTerm::Return { value } => {
+                terminator_uses.insert(value.clone());
+            }
+            ScalarTerm::Branch { cond, .. } => {
+                terminator_uses.insert(cond.clone());
+            }
+            ScalarTerm::Jump { .. } | ScalarTerm::Fail => {}
+        }
+    }
+
+    replace_sources
+        .into_iter()
+        .filter_map(|(site, (source, index, element, required_bytes))| {
+            let only_use = users
+                .get(&source)
+                .is_some_and(|sites| sites.as_slice() == [site]);
+            let owned_and_sized = owned.contains(&source)
+                && sizes.get(&source).copied().flatten() == Some(required_bytes);
+            (only_use
+                && owned_and_sized
+                && source != index
+                && source != element
+                && !edge_uses.contains(&source)
+                && !terminator_uses.contains(&source))
+            .then_some(source)
+        })
+        .collect()
+}
 
 /// Build Cranelift loop plans from scalar CFG block identities and the
 /// language-owned SSA parameter types. Unknown/recursive carried cell
@@ -2676,6 +3106,15 @@ fn plan_scalar_loop_regions(
     function: &ScalarFunction,
     cell_shapes: &BTreeMap<SemanticId, crate::lower::CopyShape>,
 ) -> CraneliftLoopRegionPlan {
+    let reusable_sequence_sources = scalar_sequence_replace_reuse_sources(function);
+    plan_scalar_loop_regions_with_reuse(function, cell_shapes, &reusable_sequence_sources)
+}
+
+fn plan_scalar_loop_regions_with_reuse(
+    function: &ScalarFunction,
+    cell_shapes: &BTreeMap<SemanticId, crate::lower::CopyShape>,
+    reusable_sequence_sources: &BTreeSet<SemanticId>,
+) -> CraneliftLoopRegionPlan {
     let mut plan = CraneliftLoopRegionPlan::default();
     let block_count = function.blocks.len();
     // Block zero is also the machine entry block, which carries the native
@@ -2720,46 +3159,12 @@ fn plan_scalar_loop_regions(
         }
     }
 
-    // A block argument is live only when its corresponding destination
-    // parameter is used. Propagating that fact through the CFG avoids
-    // retaining cell parameters that are merely forwarded around a loop.
-    let mut live_values: Vec<BTreeSet<SemanticId>> = function
-        .blocks
-        .iter()
-        .map(|block| {
-            let mut uses = BTreeSet::new();
-            for inst in flatten_scalar(&block.insts) {
-                scalar_inst_uses(inst, &mut uses);
-            }
-            match &block.term {
-                ScalarTerm::Return { value } => {
-                    uses.insert(value.clone());
-                }
-                ScalarTerm::Branch { cond, .. } => {
-                    uses.insert(cond.clone());
-                }
-                ScalarTerm::Jump { .. } | ScalarTerm::Fail => {}
-            }
-            uses
-        })
-        .collect();
-    loop {
-        let mut changed = false;
-        for (source, edges) in successors.iter().enumerate() {
-            for (target, arguments) in edges {
-                for (parameter, argument) in function.blocks[*target].params.iter().zip(arguments) {
-                    if live_values[*target].contains(&parameter.id)
-                        && live_values[source].insert(argument.clone())
-                    {
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    // Values may be used directly in a dominated block without being copied
+    // through a block parameter. Keep those loop-carried cells across rewinds
+    // while still dropping parameters unused by the function.
+    let Some(function_live_values) = scalar_function_live_values(function) else {
+        return CraneliftLoopRegionPlan::default();
+    };
 
     let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); block_count];
     let mut latches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -2840,7 +3245,7 @@ fn plan_scalar_loop_regions(
             *inside
                 && flatten_scalar(&function.blocks[index].insts)
                     .into_iter()
-                    .any(|inst| scalar_inst_allocates_cell(inst))
+                    .any(|inst| scalar_inst_allocates_cell(inst, reusable_sequence_sources))
         });
         if !allocates_cells {
             continue;
@@ -2852,7 +3257,7 @@ fn plan_scalar_loop_regions(
         let mut copies = Vec::new();
         let mut invalid_shape = false;
         for (parameter_index, parameter) in function.blocks[*header].params.iter().enumerate() {
-            if !parameter.ty.is_cell() || !live_values[*header].contains(&parameter.id) {
+            if !parameter.ty.is_cell() || !function_live_values.contains(&parameter.id) {
                 continue;
             }
             let Some(shape) = cell_shapes.get(&parameter.id) else {
@@ -2904,11 +3309,13 @@ fn plan_scalar_loop_regions(
     plan
 }
 
-fn scalar_inst_allocates_cell(inst: &ScalarInst) -> bool {
+fn scalar_inst_allocates_cell(
+    inst: &ScalarInst,
+    reusable_sequence_sources: &BTreeSet<SemanticId>,
+) -> bool {
     match inst {
-        ScalarInst::CellAlloc { .. }
-        | ScalarInst::SequenceReplace { .. }
-        | ScalarInst::SequenceCopy { .. } => true,
+        ScalarInst::CellAlloc { .. } | ScalarInst::SequenceCopy { .. } => true,
+        ScalarInst::SequenceReplace { source, .. } => !reusable_sequence_sources.contains(source),
         ScalarInst::Call { dest, .. } => dest.ty == ScalarTy::Cell,
         _ => false,
     }
@@ -3008,6 +3415,9 @@ fn declare_and_build<M>(
     call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
     loop_region_plans: &BTreeMap<String, CraneliftLoopRegionPlan>,
     reclaim_call_regions: bool,
+    reuse_owned_sequence_replacements: bool,
+    profile_allocation_sites: bool,
+    call_graph_shapes: &BTreeMap<String, u32>,
 ) -> Result<std::collections::BTreeMap<String, cranelift_module::FuncId>, String>
 where
     M: cranelift_module::Module,
@@ -3021,6 +3431,19 @@ where
     use std::collections::BTreeMap;
 
     let use_regions = reclaim_call_regions && module_uses_cells(scalar);
+    let allocation_telemetry = std::env::var_os("MNCS_CRANELIFT_ARENA_TELEMETRY").is_some();
+    let mut allocation_profiles: Vec<(String, u64, u64, u64, u64, u64)> = Vec::new();
+    let mut replace_sites = 0u64;
+    let mut reusable_replace_sites = 0u64;
+    let mut replace_bytes = 0u64;
+    let mut reusable_replace_bytes = 0u64;
+    let mut cell_alloc_sites = 0u64;
+    let mut cell_alloc_bytes = 0u64;
+    let mut sequence_copy_sites = 0u64;
+    let mut sequence_copy_bytes = 0u64;
+    let mut live_opaque_cell_calls = 0u64;
+    let mut live_view_calls = 0u64;
+    let mut planned_loop_headers = 0u64;
     let mut declared: BTreeMap<String, FuncId> = BTreeMap::new();
     for function in &scalar.functions {
         let mut sig = module.make_signature();
@@ -3059,20 +3482,149 @@ where
             } else {
                 CraneliftLoopRegionPlan::default()
             };
-            let call_copy_words = if use_regions {
-                function
-                    .blocks
-                    .iter()
-                    .flat_map(|block| flatten_scalar(&block.insts))
-                    .filter_map(|inst| match inst {
-                        ScalarInst::Call { dest, callee, .. } if dest.ty == ScalarTy::Cell => {
-                            call_copy_shapes
-                                .get(callee)
-                                .map(crate::lower::flatten_words)
+            let reusable_sequence_sources = if reuse_owned_sequence_replacements {
+                scalar_sequence_replace_reuse_sources(function)
+            } else {
+                BTreeSet::new()
+            };
+            let function_live_values = scalar_function_live_values(function);
+            let mut allocation_site_ids = BTreeMap::new();
+            let mut loop_site_ids = BTreeMap::new();
+            if profile_allocation_sites {
+                for (block_index, block) in function.blocks.iter().enumerate() {
+                    for (inst_index, inst) in flatten_scalar(&block.insts).into_iter().enumerate() {
+                        let label = match inst {
+                            ScalarInst::CellAlloc { .. } => Some("CellAlloc"),
+                            ScalarInst::SequenceReplace { .. } => Some("SequenceReplace"),
+                            ScalarInst::SequenceCopy { .. } => Some("SequenceCopy"),
+                            ScalarInst::Call { dest, callee, .. }
+                                if dest.ty == ScalarTy::Cell
+                                    && function_live_values
+                                        .as_ref()
+                                        .is_none_or(|live| live.contains(&dest.id))
+                                    && (call_copy_shapes.contains_key(callee)
+                                        || call_graph_shapes.contains_key(callee)) =>
+                            {
+                                Some("call-result-copy")
+                            }
+                            _ => None,
+                        };
+                        if let Some(label) = label {
+                            let site = register_jit_arena_site(format!(
+                                "{} block#{block_index}({:?}) inst#{inst_index} {label}",
+                                function.export_name, block.id
+                            ));
+                            allocation_site_ids.insert((block_index, inst_index), site);
                         }
-                        _ => None,
-                    })
-                    .max()
+                    }
+                }
+                for (header, plan) in &loop_plan.headers {
+                    if !plan.copies.is_empty() {
+                        let site = register_jit_arena_site(format!(
+                            "{} loop-header#{header}({:?}) carried-cell-rebuild",
+                            function.export_name, function.blocks[*header].id
+                        ));
+                        loop_site_ids.insert(*header, site);
+                    }
+                }
+            }
+            if allocation_telemetry {
+                let mut function_replace_bytes = 0u64;
+                let mut function_reusable_bytes = 0u64;
+                let mut function_cell_alloc_bytes = 0u64;
+                let mut function_opaque_cell_calls = 0u64;
+                let mut function_live_view_calls = 0u64;
+                for block in &function.blocks {
+                    for inst in flatten_scalar(&block.insts) {
+                        match inst {
+                            ScalarInst::CellAlloc { bytes, .. } => {
+                                cell_alloc_sites = cell_alloc_sites.saturating_add(1);
+                                cell_alloc_bytes = cell_alloc_bytes.saturating_add(*bytes);
+                                function_cell_alloc_bytes =
+                                    function_cell_alloc_bytes.saturating_add(*bytes);
+                            }
+                            ScalarInst::SequenceReplace { source, length, .. } => {
+                                let bytes = u64::from(*length) * 8;
+                                replace_sites = replace_sites.saturating_add(1);
+                                replace_bytes = replace_bytes.saturating_add(bytes);
+                                function_replace_bytes =
+                                    function_replace_bytes.saturating_add(bytes);
+                                if reusable_sequence_sources.contains(source) {
+                                    reusable_replace_sites =
+                                        reusable_replace_sites.saturating_add(1);
+                                    reusable_replace_bytes =
+                                        reusable_replace_bytes.saturating_add(bytes);
+                                    function_reusable_bytes =
+                                        function_reusable_bytes.saturating_add(bytes);
+                                }
+                            }
+                            ScalarInst::SequenceCopy { dst_length, .. } => {
+                                let bytes = u64::from(*dst_length) * 8;
+                                sequence_copy_sites = sequence_copy_sites.saturating_add(1);
+                                sequence_copy_bytes = sequence_copy_bytes.saturating_add(bytes);
+                            }
+                            ScalarInst::Call { dest, callee, .. } => {
+                                let live = function_live_values
+                                    .as_ref()
+                                    .map_or(true, |values| values.contains(&dest.id));
+                                match dest.ty {
+                                    ScalarTy::Cell
+                                        if live
+                                            && !call_copy_shapes.contains_key(callee)
+                                            && !call_graph_shapes.contains_key(callee) =>
+                                    {
+                                        live_opaque_cell_calls =
+                                            live_opaque_cell_calls.saturating_add(1);
+                                        function_opaque_cell_calls =
+                                            function_opaque_cell_calls.saturating_add(1);
+                                    }
+                                    ScalarTy::View if live => {
+                                        live_view_calls = live_view_calls.saturating_add(1);
+                                        function_live_view_calls =
+                                            function_live_view_calls.saturating_add(1);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                planned_loop_headers =
+                    planned_loop_headers.saturating_add(loop_plan.headers.len() as u64);
+                if function_replace_bytes > 0
+                    || function_cell_alloc_bytes > 0
+                    || function_opaque_cell_calls > 0
+                    || function_live_view_calls > 0
+                {
+                    allocation_profiles.push((
+                        function.export_name.clone(),
+                        function_replace_bytes.saturating_sub(function_reusable_bytes),
+                        function_reusable_bytes,
+                        function_cell_alloc_bytes,
+                        function_opaque_cell_calls,
+                        function_live_view_calls,
+                    ));
+                }
+            }
+            let call_copy_words = if use_regions {
+                let mut max_words: Option<u32> = None;
+                for block in &function.blocks {
+                    for inst in flatten_scalar(&block.insts) {
+                        if let ScalarInst::Call { dest, callee, .. } = inst {
+                            let result_live = function_live_values
+                                .as_ref()
+                                .map_or(true, |live| live.contains(&dest.id));
+                            if dest.ty == ScalarTy::Cell && result_live {
+                                if let Some(shape) = call_copy_shapes.get(callee) {
+                                    let words = crate::lower::flatten_words(shape);
+                                    max_words = Some(max_words.map_or(words, |max| max.max(words)));
+                                }
+                            }
+                        }
+                    }
+                }
+                max_words
             } else {
                 None
             };
@@ -3252,7 +3804,9 @@ where
                     builder.seal_block(capture);
                     builder.seal_block(ready);
                 }
-                for inst in flatten_scalar(&block.insts) {
+                for (inst_index, inst) in flatten_scalar(&block.insts).into_iter().enumerate() {
+                    let allocation_site =
+                        allocation_site_ids.get(&(block_index, inst_index)).copied();
                     match inst {
                         ScalarInst::Const { dest, value } => {
                             let produced = builder
@@ -3784,10 +4338,13 @@ where
                             values.insert(dest.id.clone(), produced);
                         }
                         ScalarInst::CellAlloc { dest, bytes } => {
-                            let callee = cell_libcall(module, builder.func, "mncs_cell_alloc");
-                            let bytes_v = builder.ins().iconst(types::I64, *bytes as i64);
-                            let call = builder.ins().call(callee, &[bytes_v]);
-                            values.insert(dest.id.clone(), builder.inst_results(call)[0]);
+                            let allocated = clif_cell_alloc(
+                                module,
+                                &mut builder,
+                                u64::from(*bytes),
+                                allocation_site,
+                            );
+                            values.insert(dest.id.clone(), allocated);
                         }
                         ScalarInst::CellStoreDiscriminant { cell, discriminant } => {
                             let callee = cell_libcall(module, builder.func, "mncs_slot_store32");
@@ -4047,10 +4604,6 @@ where
                                 builder.switch_to_block(cont);
                                 builder.seal_block(cont);
                             }
-                            let alloc = cell_libcall(module, builder.func, "mncs_cell_alloc");
-                            let bytes = builder.ins().iconst(types::I64, i64::from(*length) * 8);
-                            let call = builder.ins().call(alloc, &[bytes]);
-                            let allocated = builder.inst_results(call)[0];
                             let (load_name, store_name) = match element_width {
                                 crate::composite::SlotWidth::W32 => {
                                     ("mncs_slot_load32", "mncs_slot_store32")
@@ -4059,16 +4612,28 @@ where
                                     ("mncs_slot_load64", "mncs_slot_store64")
                                 }
                             };
-                            let load = cell_libcall(module, builder.func, load_name);
                             let store = cell_libcall(module, builder.func, store_name);
-                            for lane in 0..*length {
-                                let offset = builder.ins().iconst(types::I64, i64::from(lane) * 8);
-                                let source_addr = builder.ins().iadd(values[source], offset);
-                                let loaded = builder.ins().call(load, &[source_addr]);
-                                let lane_value = builder.inst_results(loaded)[0];
-                                let dest_addr = builder.ins().iadd(allocated, offset);
-                                builder.ins().call(store, &[dest_addr, lane_value]);
-                            }
+                            let allocated = if reusable_sequence_sources.contains(source) {
+                                values[source]
+                            } else {
+                                let allocated = clif_cell_alloc(
+                                    module,
+                                    &mut builder,
+                                    u64::from(*length) * 8,
+                                    allocation_site,
+                                );
+                                let load = cell_libcall(module, builder.func, load_name);
+                                for lane in 0..*length {
+                                    let offset =
+                                        builder.ins().iconst(types::I64, i64::from(lane) * 8);
+                                    let source_addr = builder.ins().iadd(values[source], offset);
+                                    let loaded = builder.ins().call(load, &[source_addr]);
+                                    let lane_value = builder.inst_results(loaded)[0];
+                                    let dest_addr = builder.ins().iadd(allocated, offset);
+                                    builder.ins().call(store, &[dest_addr, lane_value]);
+                                }
+                                allocated
+                            };
                             let scaled = builder.ins().ishl_imm_s(idx, 3);
                             let dest_addr = builder.ins().iadd(allocated, scaled);
                             builder.ins().call(store, &[dest_addr, values[element]]);
@@ -4151,11 +4716,12 @@ where
                                 builder.switch_to_block(cont);
                                 builder.seal_block(cont);
                             }
-                            let alloc = cell_libcall(module, builder.func, "mncs_cell_alloc");
-                            let bytes =
-                                builder.ins().iconst(types::I64, i64::from(*dst_length) * 8);
-                            let call = builder.ins().call(alloc, &[bytes]);
-                            let allocated = builder.inst_results(call)[0];
+                            let allocated = clif_cell_alloc(
+                                module,
+                                &mut builder,
+                                u64::from(*dst_length) * 8,
+                                allocation_site,
+                            );
                             let (load_name, store_name) = match element_width {
                                 crate::composite::SlotWidth::W32 => {
                                     ("mncs_slot_load32", "mncs_slot_store32")
@@ -4423,27 +4989,52 @@ where
                         ScalarInst::Call { dest, callee, args } => {
                             let callee_id = declared[callee];
                             let callee_ref = module.declare_func_in_func(callee_id, builder.func);
-                            let result_shape = if dest.ty == ScalarTy::Cell {
+                            let result_live = function_live_values
+                                .as_ref()
+                                .map_or(true, |live| live.contains(&dest.id));
+                            let result_shape = if dest.ty == ScalarTy::Cell && result_live {
                                 call_copy_shapes.get(callee)
                             } else {
                                 None
                             };
-                            // Scalar results cannot retain arena addresses.
-                            // Cell results are reclaimable only when their
-                            // complete finite copy shape is known; packed
-                            // views and recursive shapes keep bump behavior.
-                            let region_mark = if use_regions
-                                && (dest.ty != ScalarTy::Cell || result_shape.is_some())
-                                && dest.ty != ScalarTy::View
-                            {
+                            let result_graph_shape = if dest.ty == ScalarTy::Cell && result_live {
+                                call_graph_shapes.get(callee).copied()
+                            } else {
+                                None
+                            };
+                            // A dead result needs no rebasing, even when its
+                            // recursive or packed shape cannot be copied. Live
+                            // cell results still require a complete finite
+                            // copy shape; live views keep their backing arena.
+                            let can_reclaim_call = match dest.ty {
+                                // A live opaque cell may still be borrowed
+                                // from before this call's cursor. Capture a
+                                // mark so the caller can reclaim the callee
+                                // frame when that runtime alias case occurs.
+                                ScalarTy::Cell => true,
+                                ScalarTy::View => !result_live,
+                                _ => true,
+                            };
+                            let region_mark = if use_regions && can_reclaim_call {
                                 let cursor = cell_libcall(module, builder.func, "mncs_cell_cursor");
                                 let call = builder.ins().call(cursor, &[]);
                                 Some(builder.inst_results(call)[0])
                             } else {
                                 None
                             };
-                            let mut call_args: Vec<Value> =
-                                args.iter().map(|arg| values[arg]).collect();
+                            let mut call_args: Vec<Value> = Vec::with_capacity(args.len() + 3);
+                            for arg in args {
+                                let Some(value) = values.get(arg).copied() else {
+                                    let marked_live = function_live_values
+                                        .as_ref()
+                                        .is_some_and(|live| live.contains(arg));
+                                    return Err(format!(
+                                        "Cranelift missing call argument {arg:?} in {} block {:?} (liveness marked it {marked_live})",
+                                        function.export_name, block.id
+                                    ));
+                                };
+                                call_args.push(value);
+                            }
                             call_args.push(status_ptr);
                             call_args.push(value_ptr);
                             // RFC 0047 §5: thread depth + 1 into the callee;
@@ -4478,6 +5069,14 @@ where
                             builder.ins().return_(&[]);
                             builder.switch_to_block(cont);
                             builder.seal_block(cont);
+                            if !result_live {
+                                if let Some(mark) = region_mark {
+                                    let reset =
+                                        cell_libcall(module, builder.func, "mncs_cell_reset");
+                                    builder.ins().call(reset, &[mark]);
+                                }
+                                continue;
+                            }
                             let loaded =
                                 builder.ins().load(types::I64, trusted_flags, value_ptr, 0);
                             match (region_mark, result_shape) {
@@ -4525,8 +5124,14 @@ where
                                     let reset =
                                         cell_libcall(module, builder.func, "mncs_cell_reset");
                                     builder.ins().call(reset, &[mark]);
-                                    let copied =
-                                        clif_rebuild_cell(module, &mut builder, shape, scratch, 0)?;
+                                    let copied = clif_rebuild_cell(
+                                        module,
+                                        &mut builder,
+                                        shape,
+                                        scratch,
+                                        0,
+                                        allocation_site,
+                                    )?;
                                     builder.ins().jump(merge_block, &[BlockArg::Value(copied)]);
                                     builder.switch_to_block(merge_block);
                                     builder.seal_block(copy_block);
@@ -4534,6 +5139,59 @@ where
                                     builder.seal_block(merge_block);
                                     let rebased = builder.block_params(merge_block)[0];
                                     values.insert(dest.id.clone(), rebased);
+                                }
+                                (Some(mark), None)
+                                    if result_live
+                                        && dest.ty == ScalarTy::Cell
+                                        && result_graph_shape.is_some() =>
+                                {
+                                    let rebase = cell_libcall(
+                                        module,
+                                        builder.func,
+                                        "mncs_cell_rebase_graph",
+                                    );
+                                    let shape_id = builder.ins().iconst(
+                                        types::I64,
+                                        i64::from(result_graph_shape.expect("guarded shape id")),
+                                    );
+                                    let site_id = builder.ins().iconst(
+                                        types::I64,
+                                        i64::from(allocation_site.unwrap_or(0)),
+                                    );
+                                    let call = builder
+                                        .ins()
+                                        .call(rebase, &[loaded, mark, shape_id, site_id]);
+                                    values.insert(dest.id.clone(), builder.inst_results(call)[0]);
+                                }
+                                (Some(mark), None) if result_live && dest.ty == ScalarTy::Cell => {
+                                    let borrowed =
+                                        builder.ins().icmp(IntCC::UnsignedLessThan, loaded, mark);
+                                    let reset_block = builder.create_block();
+                                    let keep_block = builder.create_block();
+                                    let merge_block = builder.create_block();
+                                    builder.append_block_param(merge_block, types::I64);
+                                    builder.ins().brif(
+                                        borrowed,
+                                        reset_block,
+                                        &[] as &[BlockArg],
+                                        keep_block,
+                                        &[] as &[BlockArg],
+                                    );
+                                    builder.switch_to_block(reset_block);
+                                    let reset =
+                                        cell_libcall(module, builder.func, "mncs_cell_reset");
+                                    builder.ins().call(reset, &[mark]);
+                                    builder.ins().jump(merge_block, &[BlockArg::Value(loaded)]);
+                                    builder.switch_to_block(keep_block);
+                                    builder.ins().jump(merge_block, &[BlockArg::Value(loaded)]);
+                                    builder.switch_to_block(merge_block);
+                                    builder.seal_block(reset_block);
+                                    builder.seal_block(keep_block);
+                                    builder.seal_block(merge_block);
+                                    values.insert(
+                                        dest.id.clone(),
+                                        builder.block_params(merge_block)[0],
+                                    );
                                 }
                                 (Some(mark), None) => {
                                     let reset =
@@ -4562,10 +5220,16 @@ where
                             .get(&(block_index, 0))
                             .copied()
                             .unwrap_or(blocks[target]);
-                        let arg_values: Vec<BlockArg> = args
-                            .iter()
-                            .map(|arg| BlockArg::Value(values[arg]))
-                            .collect();
+                        let source_live = function_live_values.as_ref();
+                        let mut arg_values = Vec::with_capacity(args.len());
+                        for arg in args {
+                            arg_values.push(BlockArg::Value(clif_edge_value(
+                                &mut builder,
+                                arg,
+                                source_live,
+                                &values,
+                            )?));
+                        }
                         builder.ins().jump(dest, &arg_values);
                     }
                     ScalarTerm::Branch {
@@ -4585,14 +5249,25 @@ where
                             .get(&(block_index, 1))
                             .copied()
                             .unwrap_or(blocks[else_target]);
-                        let then_values: Vec<BlockArg> = then_args
-                            .iter()
-                            .map(|arg| BlockArg::Value(values[arg]))
-                            .collect();
-                        let else_values: Vec<BlockArg> = else_args
-                            .iter()
-                            .map(|arg| BlockArg::Value(values[arg]))
-                            .collect();
+                        let source_live = function_live_values.as_ref();
+                        let mut then_values = Vec::with_capacity(then_args.len());
+                        for arg in then_args {
+                            then_values.push(BlockArg::Value(clif_edge_value(
+                                &mut builder,
+                                arg,
+                                source_live,
+                                &values,
+                            )?));
+                        }
+                        let mut else_values = Vec::with_capacity(else_args.len());
+                        for arg in else_args {
+                            else_values.push(BlockArg::Value(clif_edge_value(
+                                &mut builder,
+                                arg,
+                                source_live,
+                                &values,
+                            )?));
+                        }
                         builder
                             .ins()
                             .brif(nz, then_dest, &then_values, else_dest, &else_values);
@@ -4648,8 +5323,14 @@ where
                         let scratch = call_copy_scratch.expect("scratch checked above");
                         let mut base = 0;
                         for (parameter_index, shape) in &header_plan.copies {
-                            forwarded[*parameter_index] =
-                                clif_rebuild_cell(module, &mut builder, shape, scratch, base)?;
+                            forwarded[*parameter_index] = clif_rebuild_cell(
+                                module,
+                                &mut builder,
+                                shape,
+                                scratch,
+                                base,
+                                loop_site_ids.get(&header).copied(),
+                            )?;
                             base = base.saturating_add(crate::lower::flatten_words(shape));
                         }
                     }
@@ -4681,6 +5362,30 @@ where
             .define_function(id, &mut ctx)
             .map_err(|error| error.to_string())?;
         module.clear_context(&mut ctx);
+    }
+    if allocation_telemetry {
+        let largest = |field: usize| {
+            let mut rows = allocation_profiles.clone();
+            let value = |row: &(String, u64, u64, u64, u64, u64)| match field {
+                1 => row.1,
+                3 => row.3,
+                4 => row.4,
+                _ => 0,
+            };
+            rows.sort_by(|left, right| value(right).cmp(&value(left)));
+            rows.into_iter()
+                .filter(|row| value(row) > 0)
+                .take(8)
+                .map(|row| format!("{}:{}", row.0, value(&row)))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        eprintln!(
+            "MNCS_CRANELIFT_MATERIALIZATION_PROFILE sequence_replace_sites={replace_sites} reusable_sequence_replace_sites={reusable_replace_sites} sequence_replace_bytes_per_pass={replace_bytes} reusable_sequence_replace_bytes_per_pass={reusable_replace_bytes} cell_alloc_sites={cell_alloc_sites} cell_alloc_bytes_per_pass={cell_alloc_bytes} sequence_copy_sites={sequence_copy_sites} sequence_copy_bytes_per_pass={sequence_copy_bytes} live_opaque_cell_calls={live_opaque_cell_calls} live_view_calls={live_view_calls} planned_loop_headers={planned_loop_headers} largest_unreused_sequence_functions=[{}] largest_cell_alloc_functions=[{}] largest_opaque_call_functions=[{}]",
+            largest(1),
+            largest(3),
+            largest(4),
+        );
     }
     Ok(declared)
 }
@@ -4758,8 +5463,105 @@ static JIT_ARENA_RECLAIMED_BYTES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static JIT_ARENA_TELEMETRY_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static JIT_ARENA_SITE_PROFILE_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static JIT_ARENA_NEXT_SITE_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+static JIT_ARENA_SITE_LABELS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<u32, String>>,
+> = std::sync::OnceLock::new();
+#[derive(Clone, Copy)]
+struct JitArenaAllocationSpan {
+    start: usize,
+    end: usize,
+    site: u32,
+}
+static JIT_ARENA_SITE_SPANS: std::sync::Mutex<Vec<JitArenaAllocationSpan>> =
+    std::sync::Mutex::new(Vec::new());
+static JIT_ARENA_NEXT_GRAPH_SHAPE_ID: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(1);
+static JIT_ARENA_GRAPH_SHAPES: std::sync::OnceLock<
+    std::sync::Mutex<BTreeMap<u32, std::sync::Arc<crate::lower::CellGraphShape>>>,
+> = std::sync::OnceLock::new();
 #[cfg(test)]
 static JIT_CELL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn register_jit_arena_site(label: String) -> u32 {
+    let site = JIT_ARENA_NEXT_SITE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let labels = JIT_ARENA_SITE_LABELS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
+    if let Ok(mut labels) = labels.lock() {
+        labels.insert(site, label);
+    }
+    site
+}
+
+fn register_jit_arena_graph_shape(shape: crate::lower::CellGraphShape) -> u32 {
+    let id = JIT_ARENA_NEXT_GRAPH_SHAPE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let shapes = JIT_ARENA_GRAPH_SHAPES.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
+    if let Ok(mut shapes) = shapes.lock() {
+        shapes.insert(id, std::sync::Arc::new(shape));
+    }
+    id
+}
+
+fn record_jit_arena_site_allocation(start: usize, end: usize, site: u32) {
+    if !JIT_ARENA_SITE_PROFILE_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(mut spans) = JIT_ARENA_SITE_SPANS.lock() {
+        if let Some(last) = spans.last_mut() {
+            if last.site == site && last.end == start {
+                last.end = end;
+                return;
+            }
+        }
+        spans.push(JitArenaAllocationSpan { start, end, site });
+    }
+}
+
+fn reset_jit_arena_site_profile(mark: usize) {
+    if let Ok(mut spans) = JIT_ARENA_SITE_SPANS.lock() {
+        while let Some(last) = spans.last_mut() {
+            if last.end <= mark {
+                break;
+            }
+            if last.start >= mark {
+                spans.pop();
+            } else {
+                last.end = mark;
+                break;
+            }
+        }
+    }
+}
+
+fn jit_arena_site_profile_report() -> String {
+    let mut live: std::collections::BTreeMap<u32, u64> = BTreeMap::new();
+    if let Ok(spans) = JIT_ARENA_SITE_SPANS.lock() {
+        for span in spans.iter() {
+            *live.entry(span.site).or_default() += (span.end - span.start) as u64;
+        }
+    }
+    let labels = JIT_ARENA_SITE_LABELS
+        .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+        .lock()
+        .ok();
+    let mut entries: Vec<_> = live.into_iter().collect();
+    entries.sort_unstable_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    let top = entries
+        .into_iter()
+        .take(24)
+        .map(|(site, bytes)| {
+            let label = labels
+                .as_ref()
+                .and_then(|labels| labels.get(&site))
+                .map(String::as_str)
+                .unwrap_or("unattributed");
+            format!("{site}:{bytes}:{label}")
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    format!("live_site_bytes={top}")
+}
 
 /// Attributed failure detail recorded by the JIT host calls (WEB-P-012):
 /// the failed request size and arena state, so exhaustion reports bytes
@@ -4785,8 +5587,8 @@ fn clear_jit_failure_state() {
     }
 }
 
-extern "C" fn host_cell_alloc(bytes: u64) -> u64 {
-    with_jit_arena(|arena| {
+fn host_cell_alloc_for_site(bytes: u64, site: u32) -> u64 {
+    let allocated = with_jit_arena(|arena| {
         let base = (arena.len() as u64 + 7) & !7u64;
         let Some(end) = base.checked_add(bytes) else {
             JIT_EXHAUSTED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4812,7 +5614,311 @@ extern "C" fn host_cell_alloc(bytes: u64) -> u64 {
             JIT_ARENA_PEAK_BYTES.fetch_max(end as usize, std::sync::atomic::Ordering::Relaxed);
         }
         base
-    })
+    });
+    if allocated != u64::MAX {
+        let start = allocated as usize;
+        record_jit_arena_site_allocation(start, start.saturating_add(bytes as usize), site);
+    }
+    allocated
+}
+
+extern "C" fn host_cell_alloc(bytes: u64) -> u64 {
+    host_cell_alloc_for_site(bytes, 0)
+}
+
+extern "C" fn host_cell_alloc_profiled(bytes: u64, site: u64) -> u64 {
+    host_cell_alloc_for_site(bytes, u32::try_from(site).unwrap_or(0))
+}
+
+const CALL_REGION_GRAPH_COPY_CAP_BYTES: usize = 64 * 1024 * 1024;
+const CALL_REGION_GRAPH_COPY_CAP_NODES: usize = 262_144;
+const CALL_REGION_GRAPH_COPY_CAP_EDGES: usize = CALL_REGION_GRAPH_COPY_CAP_NODES * 4;
+
+struct JitGraphCellSnapshot {
+    source_offset: usize,
+    shape_node: usize,
+    bytes: std::ops::Range<usize>,
+}
+
+fn cell_graph_node_bytes(node: &crate::lower::CellGraphNode) -> Option<usize> {
+    match node {
+        crate::lower::CellGraphNode::Pending => None,
+        crate::lower::CellGraphNode::Word => None,
+        crate::lower::CellGraphNode::Record { bytes, .. }
+        | crate::lower::CellGraphNode::Finite { bytes, .. } => usize::try_from(*bytes).ok(),
+        crate::lower::CellGraphNode::Lanes {
+            count,
+            stride_bytes,
+            ..
+        } => usize::try_from(count.checked_mul(*stride_bytes)?).ok(),
+    }
+}
+
+fn cell_graph_read_slot(
+    image: &[u8],
+    offset: usize,
+    width: crate::composite::SlotWidth,
+) -> Option<u64> {
+    match width {
+        crate::composite::SlotWidth::W32 => {
+            let end = offset.checked_add(4)?;
+            Some(u32::from_le_bytes(image.get(offset..end)?.try_into().ok()?) as u64)
+        }
+        crate::composite::SlotWidth::W64 => {
+            let end = offset.checked_add(8)?;
+            Some(u64::from_le_bytes(image.get(offset..end)?.try_into().ok()?))
+        }
+    }
+}
+
+fn cell_graph_write_slot(
+    image: &mut [u8],
+    offset: usize,
+    width: crate::composite::SlotWidth,
+    value: u64,
+) -> Option<()> {
+    match width {
+        crate::composite::SlotWidth::W32 => {
+            let end = offset.checked_add(4)?;
+            image
+                .get_mut(offset..end)?
+                .copy_from_slice(&(value as u32).to_le_bytes());
+        }
+        crate::composite::SlotWidth::W64 => {
+            let end = offset.checked_add(8)?;
+            image
+                .get_mut(offset..end)?
+                .copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    Some(())
+}
+
+fn cell_graph_for_each_child_ref(
+    shape: &crate::lower::CellGraphShape,
+    shape_node: usize,
+    bytes: &[u8],
+    mut visit: impl FnMut(usize, crate::composite::SlotWidth, usize, u64) -> Option<()>,
+) -> Option<()> {
+    let node = shape.nodes.get(shape_node)?;
+    match node {
+        crate::lower::CellGraphNode::Pending | crate::lower::CellGraphNode::Word => return None,
+        crate::lower::CellGraphNode::Record { refs, .. } => {
+            for &(offset, width, child) in refs {
+                let child_offset = cell_graph_read_slot(bytes, offset as usize, width)?;
+                visit(offset as usize, width, child, child_offset)?;
+            }
+        }
+        crate::lower::CellGraphNode::Finite { variants, .. } => {
+            let tag = cell_graph_read_slot(bytes, 0, crate::composite::SlotWidth::W32)? as u32;
+            let refs = variants
+                .iter()
+                .find(|(discriminant, _)| *discriminant == tag)
+                .map(|(_, refs)| refs)?;
+            for &(offset, width, child) in refs {
+                let child_offset = cell_graph_read_slot(bytes, offset as usize, width)?;
+                visit(offset as usize, width, child, child_offset)?;
+            }
+        }
+        crate::lower::CellGraphNode::Lanes {
+            count,
+            stride_bytes,
+            element,
+        } => {
+            if matches!(
+                shape.nodes.get(*element)?,
+                crate::lower::CellGraphNode::Word
+            ) {
+                return Some(());
+            } else {
+                if usize::try_from(*count).ok()? > CALL_REGION_GRAPH_COPY_CAP_NODES {
+                    return None;
+                }
+                for lane in 0..*count {
+                    let offset = lane.saturating_mul(*stride_bytes) as usize;
+                    let width = crate::composite::SlotWidth::W64;
+                    let child_offset = cell_graph_read_slot(bytes, offset, width)?;
+                    visit(offset, width, *element, child_offset)?;
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+/// Clone only cells in the callee's post-mark graph that are reachable from
+/// its result, then discard the rest of the call region. Caller-owned tails
+/// stay shared, which makes recursive list results bounded by their actual
+/// newly-created nodes instead of every temporary in the activation.
+extern "C" fn host_cell_rebase_graph(root: u64, mark: u64, shape_id: u64, site: u64) -> u64 {
+    let Some(shape_id) = u32::try_from(shape_id).ok() else {
+        return root;
+    };
+    let shapes = JIT_ARENA_GRAPH_SHAPES.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
+    let Some(shape) = shapes
+        .lock()
+        .ok()
+        .and_then(|shapes| shapes.get(&shape_id).cloned())
+    else {
+        return root;
+    };
+    let (Some(root), Some(mark), Ok(site)) = (
+        usize::try_from(root).ok(),
+        usize::try_from(mark).ok(),
+        u32::try_from(site),
+    ) else {
+        return root as u64;
+    };
+    if root < mark {
+        host_cell_reset(mark as u64);
+        return root as u64;
+    }
+
+    let result = with_jit_arena(|arena| -> Option<(u64, usize, Vec<(usize, usize)>)> {
+        let old_len = arena.len();
+        if mark > old_len {
+            return None;
+        }
+        let mut snapshots = Vec::<JitGraphCellSnapshot>::new();
+        let mut snapshot_storage = Vec::<u8>::new();
+        let mut edges = Vec::<(usize, usize, crate::composite::SlotWidth, usize, usize)>::new();
+        let mut visited = std::collections::HashSet::<(usize, usize)>::new();
+        let mut pending = vec![(root, shape.root)];
+        let mut snapshot_bytes = 0usize;
+        while let Some((source_offset, shape_node)) = pending.pop() {
+            if source_offset < mark {
+                continue;
+            }
+            let key = (source_offset, shape_node);
+            if visited.contains(&key) {
+                continue;
+            }
+            if snapshots.len() >= CALL_REGION_GRAPH_COPY_CAP_NODES {
+                return None;
+            }
+            let node = shape.nodes.get(shape_node)?;
+            let bytes_len = cell_graph_node_bytes(node)?;
+            let end = source_offset.checked_add(bytes_len)?;
+            snapshots.try_reserve(1).ok()?;
+            let bytes_start = snapshot_storage.len();
+            snapshot_storage.try_reserve(bytes_len).ok()?;
+            snapshot_storage.extend_from_slice(arena.get(source_offset..end)?);
+            let bytes_range = bytes_start..snapshot_storage.len();
+            let bytes = snapshot_storage.get(bytes_range.clone())?;
+            snapshot_bytes = snapshot_bytes.checked_add(bytes_len)?;
+            if snapshot_bytes > CALL_REGION_GRAPH_COPY_CAP_BYTES {
+                return None;
+            }
+            let snapshot_index = snapshots.len();
+            visited.try_reserve(1).ok()?;
+            visited.insert(key);
+            cell_graph_for_each_child_ref(
+                &shape,
+                shape_node,
+                bytes,
+                |offset, width, child, child_offset| {
+                    let child_offset = usize::try_from(child_offset).ok()?;
+                    if child_offset >= mark {
+                        if child_offset >= old_len {
+                            return None;
+                        }
+                        if edges.len() >= CALL_REGION_GRAPH_COPY_CAP_EDGES {
+                            return None;
+                        }
+                        edges.try_reserve(1).ok()?;
+                        pending.try_reserve(1).ok()?;
+                        pending.push((child_offset, child));
+                        edges.push((snapshot_index, offset, width, child, child_offset));
+                    }
+                    Some(())
+                },
+            )?;
+            snapshots.push(JitGraphCellSnapshot {
+                source_offset,
+                shape_node,
+                bytes: bytes_range,
+            });
+        }
+        if snapshots.is_empty() {
+            return None;
+        }
+
+        let mut final_cursor = mark;
+        let mut destinations = std::collections::HashMap::<(usize, usize), usize>::new();
+        destinations.try_reserve(snapshots.len()).ok()?;
+        let mut placements = Vec::new();
+        placements.try_reserve(snapshots.len()).ok()?;
+        let mut spans = Vec::new();
+        spans.try_reserve(snapshots.len()).ok()?;
+        for snapshot in &snapshots {
+            let start = final_cursor.checked_add(7)? & !7;
+            if snapshot.bytes.start > snapshot.bytes.end
+                || snapshot.bytes.end > snapshot_storage.len()
+            {
+                return None;
+            }
+            let bytes_len = snapshot.bytes.end.checked_sub(snapshot.bytes.start)?;
+            let end = start.checked_add(bytes_len)?;
+            if end > CRANELIFT_ARENA_BYTES as usize {
+                return None;
+            }
+            destinations.insert((snapshot.source_offset, snapshot.shape_node), start);
+            placements.push((start, end));
+            final_cursor = end;
+        }
+
+        // Complete all pointer rebasing before changing the arena. If a graph
+        // descriptor or offset is malformed, the caller safely retains the
+        // original region instead of observing a partially truncated arena.
+        for (snapshot_index, offset, width, child_shape, child_offset) in edges {
+            if child_offset < mark {
+                continue;
+            }
+            let child_destination = *destinations.get(&(child_offset, child_shape))?;
+            let snapshot = snapshots.get(snapshot_index)?;
+            cell_graph_write_slot(
+                snapshot_storage.get_mut(snapshot.bytes.clone())?,
+                offset,
+                width,
+                child_destination as u64,
+            )?;
+        }
+        let new_root = *destinations.get(&(root, shape.root))? as u64;
+        if final_cursor > CRANELIFT_ARENA_BYTES as usize {
+            return None;
+        }
+        // Reserve any alignment slop before truncation so the mutation below
+        // cannot fail while extending the Vec.
+        arena
+            .try_reserve(final_cursor.saturating_sub(arena.len()))
+            .ok()?;
+
+        arena.truncate(mark);
+        for (snapshot, (start, end)) in snapshots.iter().zip(placements) {
+            arena.resize(start, 0);
+            arena.extend_from_slice(&snapshot_storage[snapshot.bytes.clone()]);
+            spans.push((start, end));
+        }
+        let reclaimed = old_len.saturating_sub(mark);
+        if cfg!(test) || JIT_ARENA_TELEMETRY_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+            JIT_ARENA_RESET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            JIT_ARENA_RECLAIMED_BYTES
+                .fetch_add(reclaimed as u64, std::sync::atomic::Ordering::Relaxed);
+            JIT_ARENA_ALLOCATED_BYTES
+                .fetch_add(snapshot_bytes as u64, std::sync::atomic::Ordering::Relaxed);
+            JIT_ARENA_PEAK_BYTES.fetch_max(final_cursor, std::sync::atomic::Ordering::Relaxed);
+        }
+        Some((new_root, reclaimed, spans))
+    });
+
+    let Some((new_root, _, spans)) = result else {
+        return root as u64;
+    };
+    reset_jit_arena_site_profile(mark);
+    for (start, end) in spans {
+        record_jit_arena_site_allocation(start, end, site);
+    }
+    new_root
 }
 
 fn slot_range(arena_len: usize, at: u64, width: usize) -> Option<std::ops::Range<usize>> {
@@ -4849,8 +5955,9 @@ extern "C" fn host_cell_cursor() -> u64 {
 /// code preserves any cell-valued result that escapes the frame before this
 /// callback runs; caller-owned cells always precede the mark.
 extern "C" fn host_cell_reset(mark: u64) {
-    with_jit_arena(|arena| match usize::try_from(mark) {
-        Ok(mark) if mark <= arena.len() => {
+    let mark = usize::try_from(mark).ok();
+    let reset = with_jit_arena(|arena| match mark {
+        Some(mark) if mark <= arena.len() => {
             if cfg!(test) || JIT_ARENA_TELEMETRY_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
             {
                 let reclaimed = arena.len() - mark;
@@ -4858,10 +5965,17 @@ extern "C" fn host_cell_reset(mark: u64) {
                 JIT_ARENA_RECLAIMED_BYTES
                     .fetch_add(reclaimed as u64, std::sync::atomic::Ordering::Relaxed);
             }
-            arena.truncate(mark)
+            arena.truncate(mark);
+            true
         }
-        _ => flag_slot_oob(arena.len(), mark, 0),
+        _ => {
+            flag_slot_oob(arena.len(), mark.unwrap_or(usize::MAX) as u64, 0);
+            false
+        }
     });
+    if reset && JIT_ARENA_SITE_PROFILE_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        reset_jit_arena_site_profile(mark.expect("valid reset mark"));
+    }
 }
 
 extern "C" fn host_slot_store32(at: u64, value: u64) {
@@ -5069,6 +6183,28 @@ fn call_result_copy_shapes(
         .collect()
 }
 
+fn call_result_graph_shapes(
+    program: &Program,
+    ssa: &SsaModule,
+    names: &[String],
+    copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
+) -> BTreeMap<String, u32> {
+    ssa.functions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, function)| {
+            let output = function.outputs.first()?;
+            let name = names.get(index)?;
+            let symbol = crate::support::c_symbol(name);
+            if copy_shapes.contains_key(&symbol) {
+                return None;
+            }
+            let shape = crate::lower::cell_graph_shape_for_ty(program, &output.ty)?;
+            Some((symbol, register_jit_arena_graph_shape(shape)))
+        })
+        .collect()
+}
+
 struct JitSession {
     module: cranelift_jit::JITModule,
     declared: BTreeMap<String, cranelift_module::FuncId>,
@@ -5084,10 +6220,57 @@ impl JitSession {
         Self::new_with_loop_regions(scalar, call_copy_shapes, &BTreeMap::new())
     }
 
+    #[cfg(test)]
     fn new_with_loop_regions(
         scalar: &ScalarModule,
         call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
         loop_region_plans: &BTreeMap<String, CraneliftLoopRegionPlan>,
+    ) -> Result<Self, String> {
+        Self::new_with_loop_regions_and_sequence_reuse(
+            scalar,
+            call_copy_shapes,
+            loop_region_plans,
+            true,
+        )
+    }
+
+    fn new_with_loop_regions_and_graph_shapes(
+        scalar: &ScalarModule,
+        call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
+        loop_region_plans: &BTreeMap<String, CraneliftLoopRegionPlan>,
+        call_graph_shapes: &BTreeMap<String, u32>,
+    ) -> Result<Self, String> {
+        Self::new_with_loop_regions_and_sequence_reuse_and_graph_shapes(
+            scalar,
+            call_copy_shapes,
+            loop_region_plans,
+            true,
+            call_graph_shapes,
+        )
+    }
+
+    #[cfg(test)]
+    fn new_with_loop_regions_and_sequence_reuse(
+        scalar: &ScalarModule,
+        call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
+        loop_region_plans: &BTreeMap<String, CraneliftLoopRegionPlan>,
+        reuse_owned_sequence_replacements: bool,
+    ) -> Result<Self, String> {
+        Self::new_with_loop_regions_and_sequence_reuse_and_graph_shapes(
+            scalar,
+            call_copy_shapes,
+            loop_region_plans,
+            reuse_owned_sequence_replacements,
+            &BTreeMap::new(),
+        )
+    }
+
+    fn new_with_loop_regions_and_sequence_reuse_and_graph_shapes(
+        scalar: &ScalarModule,
+        call_copy_shapes: &BTreeMap<String, crate::lower::CopyShape>,
+        loop_region_plans: &BTreeMap<String, CraneliftLoopRegionPlan>,
+        reuse_owned_sequence_replacements: bool,
+        call_graph_shapes: &BTreeMap<String, u32>,
     ) -> Result<Self, String> {
         use cranelift_jit::{JITBuilder, JITModule};
 
@@ -5099,8 +6282,16 @@ impl JitSession {
         }
         if module_uses_cells(scalar) {
             jit_builder.symbol("mncs_cell_alloc", host_cell_alloc as *const u8);
+            jit_builder.symbol(
+                "mncs_cell_alloc_profiled",
+                host_cell_alloc_profiled as *const u8,
+            );
             jit_builder.symbol("mncs_cell_cursor", host_cell_cursor as *const u8);
             jit_builder.symbol("mncs_cell_reset", host_cell_reset as *const u8);
+            jit_builder.symbol(
+                "mncs_cell_rebase_graph",
+                host_cell_rebase_graph as *const u8,
+            );
             jit_builder.symbol("mncs_slot_store32", host_slot_store32 as *const u8);
             jit_builder.symbol("mncs_slot_store64", host_slot_store64 as *const u8);
             jit_builder.symbol("mncs_slot_load32", host_slot_load32 as *const u8);
@@ -5113,6 +6304,9 @@ impl JitSession {
             call_copy_shapes,
             loop_region_plans,
             true,
+            reuse_owned_sequence_replacements,
+            std::env::var_os("MNCS_CRANELIFT_ARENA_SITE_PROFILE").is_some(),
+            call_graph_shapes,
         )?;
         let host_trampolines = declare_host_trampolines(&mut module, scalar, &declared)?;
         module
@@ -5137,6 +6331,7 @@ impl JitSession {
         entry_depth: i64,
     ) -> Result<(ExecutionStatus, i128), String> {
         let arena_telemetry = std::env::var_os("MNCS_CRANELIFT_ARENA_TELEMETRY").is_some();
+        let arena_site_profile = std::env::var_os("MNCS_CRANELIFT_ARENA_SITE_PROFILE").is_some();
         if arena_telemetry {
             JIT_ARENA_PEAK_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
             JIT_ARENA_ALLOCATED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -5146,6 +6341,12 @@ impl JitSession {
             with_jit_arena(|arena| {
                 JIT_ARENA_PEAK_BYTES.fetch_max(arena.len(), std::sync::atomic::Ordering::Relaxed);
             });
+        }
+        if arena_site_profile {
+            if let Ok(mut spans) = JIT_ARENA_SITE_SPANS.lock() {
+                spans.clear();
+            }
+            JIT_ARENA_SITE_PROFILE_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         // Module symbols follow the native-symbol rule (`fn main` is
         // defined as `mncs_main`); the request carries the MNCS name.
@@ -5265,6 +6466,13 @@ impl JitSession {
             JIT_ARENA_TELEMETRY_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
             eprintln!(
                 "MNCS_CRANELIFT_ARENA_TELEMETRY export={symbol} peak_live_bytes={peak_bytes} allocated_bytes={allocated_bytes} reclaimed_bytes={reclaimed_bytes} resets={resets} final_bytes={final_bytes} arena_cap_bytes={CRANELIFT_ARENA_BYTES}"
+            );
+        }
+        if arena_site_profile {
+            JIT_ARENA_SITE_PROFILE_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
+            eprintln!(
+                "MNCS_CRANELIFT_ARENA_SITE_PROFILE export={symbol} {}",
+                jit_arena_site_profile_report()
             );
         }
         // Native status protocol: 0 is returned, 3 is call-depth fuel
@@ -5401,8 +6609,15 @@ pub fn prepare_stateful_session(
         );
     }
     let copy_shapes = call_result_copy_shapes(&payload.program, &payload.ssa, &names);
+    let graph_shapes =
+        call_result_graph_shapes(&payload.program, &payload.ssa, &names, &copy_shapes);
     let loop_regions = cranelift_loop_region_plans(&payload.program, &payload.ssa, &names, &scalar);
-    let jit = JitSession::new_with_loop_regions(&scalar, &copy_shapes, &loop_regions)?;
+    let jit = JitSession::new_with_loop_regions_and_graph_shapes(
+        &scalar,
+        &copy_shapes,
+        &loop_regions,
+        &graph_shapes,
+    )?;
     Ok(CraneliftStatefulSession {
         artifact,
         scalar,
@@ -5837,6 +7052,690 @@ mod call_region_tests {
             assert_eq!(run.value, 42);
         }
     }
+
+    #[test]
+    fn jit_call_regions_preserve_cell_results_passed_to_later_calls() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
+        let integer = ScalarTy::Int(IntegerType {
+            bits: 64,
+            signed: false,
+        });
+        let stored = value("call_chain.stored", integer);
+        let child_result = value("call_chain.child_result", ScalarTy::Cell);
+        let child = function(
+            "mncs_call_chain_child",
+            Vec::new(),
+            child_result.clone(),
+            vec![
+                ScalarInst::Const {
+                    dest: stored.clone(),
+                    value: 42,
+                },
+                ScalarInst::CellAlloc {
+                    dest: child_result.clone(),
+                    bytes: 8,
+                },
+                ScalarInst::CellStore {
+                    cell: child_result.id.clone(),
+                    byte_offset: 0,
+                    width: SlotWidth::W64,
+                    value: stored.id.clone(),
+                },
+            ],
+        );
+        let read_arg = value("call_chain.read_arg", ScalarTy::Cell);
+        let read_result = value("call_chain.read_result", integer);
+        let read = function(
+            "mncs_call_chain_read",
+            vec![read_arg.clone()],
+            read_result.clone(),
+            vec![ScalarInst::CellLoad {
+                dest: read_result.clone(),
+                cell: read_arg.id,
+                byte_offset: 0,
+                width: SlotWidth::W64,
+            }],
+        );
+        let live_result = value("call_chain.live_result", ScalarTy::Cell);
+        let answer = value("call_chain.answer", integer);
+        let caller = ScalarFunction {
+            export_name: "mncs_call_chain_caller".to_owned(),
+            params: Vec::new(),
+            result: answer.clone(),
+            blocks: vec![
+                ScalarBlock {
+                    id: id("call_chain.entry"),
+                    params: Vec::new(),
+                    insts: vec![ScalarInst::Call {
+                        dest: live_result.clone(),
+                        callee: "mncs_call_chain_child".to_owned(),
+                        args: Vec::new(),
+                    }],
+                    term: ScalarTerm::Jump {
+                        target: id("call_chain.read"),
+                        args: Vec::new(),
+                    },
+                },
+                ScalarBlock {
+                    id: id("call_chain.read"),
+                    params: Vec::new(),
+                    insts: vec![ScalarInst::Call {
+                        dest: answer.clone(),
+                        callee: "mncs_call_chain_read".to_owned(),
+                        args: vec![live_result.id],
+                    }],
+                    term: ScalarTerm::Return {
+                        value: answer.id.clone(),
+                    },
+                },
+            ],
+            promises: Vec::new(),
+            promise_decisions: Vec::new(),
+        };
+        let scalar = ScalarModule {
+            functions: vec![child, read, caller],
+            unsupported: Vec::new(),
+            features: Vec::new(),
+            promise_decisions: Vec::new(),
+        };
+
+        with_jit_arena(|arena| arena.clear());
+        clear_jit_failure_state();
+        let mut session = JitSession::new(&scalar, &BTreeMap::new()).expect("build JIT");
+        let (status, returned) = session
+            .call("mncs_call_chain_caller", &[], 0)
+            .expect("call generated entry");
+        assert_eq!(status, ExecutionStatus::Returned);
+        assert_eq!(returned, 42);
+        assert_eq!(with_jit_arena(|arena| arena.len()), 8);
+        assert!(!JIT_OOB.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!JIT_EXHAUSTED.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn jit_call_regions_reclaim_dead_unsupported_cell_results() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
+        let integer = ScalarTy::Int(IntegerType {
+            bits: 64,
+            signed: false,
+        });
+        let child_result = value("opaque.child.result", ScalarTy::Cell);
+        let child = function(
+            "mncs_opaque_child",
+            Vec::new(),
+            child_result.clone(),
+            vec![ScalarInst::CellAlloc {
+                dest: child_result,
+                bytes: 64,
+            }],
+        );
+        let dead_result = value("discard.dead_result", ScalarTy::Cell);
+        let unused_parameter = value("discard.unused_parameter", ScalarTy::Cell);
+        let answer = value("discard.answer", integer);
+        let caller = ScalarFunction {
+            export_name: "mncs_discard_opaque_result".to_owned(),
+            params: Vec::new(),
+            result: answer.clone(),
+            blocks: vec![
+                ScalarBlock {
+                    id: id("discard.entry"),
+                    params: Vec::new(),
+                    insts: vec![ScalarInst::Call {
+                        dest: dead_result.clone(),
+                        callee: "mncs_opaque_child".to_owned(),
+                        args: Vec::new(),
+                    }],
+                    term: ScalarTerm::Jump {
+                        target: id("discard.finish"),
+                        args: vec![dead_result.id],
+                    },
+                },
+                ScalarBlock {
+                    id: id("discard.finish"),
+                    params: vec![unused_parameter],
+                    insts: vec![ScalarInst::Const {
+                        dest: answer.clone(),
+                        value: 7,
+                    }],
+                    term: ScalarTerm::Return {
+                        value: answer.id.clone(),
+                    },
+                },
+            ],
+            promises: Vec::new(),
+            promise_decisions: Vec::new(),
+        };
+        let scalar = ScalarModule {
+            functions: vec![child, caller],
+            unsupported: Vec::new(),
+            features: Vec::new(),
+            promise_decisions: Vec::new(),
+        };
+
+        JIT_ARENA_PEAK_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_ALLOCATED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_RESET_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_RECLAIMED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        clear_jit_failure_state();
+        with_jit_arena(|arena| arena.clear());
+
+        let mut session = JitSession::new(&scalar, &BTreeMap::new()).expect("build JIT");
+        let (status, returned) = session
+            .call("mncs_discard_opaque_result", &[], 0)
+            .expect("call generated entry");
+        assert_eq!(status, ExecutionStatus::Returned);
+        assert_eq!(returned, 7);
+        assert_eq!(with_jit_arena(|arena| arena.len()), 0);
+        assert_eq!(
+            JIT_ARENA_ALLOCATED_BYTES.load(std::sync::atomic::Ordering::Relaxed),
+            64
+        );
+        assert_eq!(
+            JIT_ARENA_RECLAIMED_BYTES.load(std::sync::atomic::Ordering::Relaxed),
+            64
+        );
+        assert_eq!(
+            JIT_ARENA_RESET_COUNT.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+    }
+
+    #[test]
+    fn jit_call_regions_preserve_live_unsupported_cell_results() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
+        let integer = ScalarTy::Int(IntegerType {
+            bits: 64,
+            signed: false,
+        });
+        let stored = value("opaque.stored", integer);
+        let child_result = value("opaque.child.result", ScalarTy::Cell);
+        let child = function(
+            "mncs_opaque_child_live",
+            Vec::new(),
+            child_result.clone(),
+            vec![
+                ScalarInst::Const {
+                    dest: stored.clone(),
+                    value: 42,
+                },
+                ScalarInst::CellAlloc {
+                    dest: child_result.clone(),
+                    bytes: 8,
+                },
+                ScalarInst::CellStore {
+                    cell: child_result.id.clone(),
+                    byte_offset: 0,
+                    width: SlotWidth::W64,
+                    value: stored.id.clone(),
+                },
+            ],
+        );
+        let live_result = value("preserve.live_result", ScalarTy::Cell);
+        let answer = value("preserve.answer", integer);
+        let caller = function(
+            "mncs_preserve_opaque_result",
+            Vec::new(),
+            answer.clone(),
+            vec![
+                ScalarInst::Call {
+                    dest: live_result.clone(),
+                    callee: "mncs_opaque_child_live".to_owned(),
+                    args: Vec::new(),
+                },
+                ScalarInst::CellLoad {
+                    dest: answer.clone(),
+                    cell: live_result.id,
+                    byte_offset: 0,
+                    width: SlotWidth::W64,
+                },
+            ],
+        );
+        let scalar = ScalarModule {
+            functions: vec![child, caller],
+            unsupported: Vec::new(),
+            features: Vec::new(),
+            promise_decisions: Vec::new(),
+        };
+
+        with_jit_arena(|arena| arena.clear());
+        clear_jit_failure_state();
+        let mut session = JitSession::new(&scalar, &BTreeMap::new()).expect("build JIT");
+        let (status, returned) = session
+            .call("mncs_preserve_opaque_result", &[], 0)
+            .expect("call generated entry");
+        assert_eq!(status, ExecutionStatus::Returned);
+        assert_eq!(returned, 42);
+        assert_eq!(with_jit_arena(|arena| arena.len()), 8);
+        assert!(!JIT_OOB.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!JIT_EXHAUSTED.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn jit_call_regions_reclaim_opaque_results_borrowed_from_the_caller() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
+        let integer = ScalarTy::Int(IntegerType {
+            bits: 64,
+            signed: false,
+        });
+        let input = value("borrow.input", ScalarTy::Cell);
+        let temporary = value("borrow.temporary", ScalarTy::Cell);
+        let child = function(
+            "mncs_opaque_alias_child",
+            vec![input.clone()],
+            input.clone(),
+            vec![ScalarInst::CellAlloc {
+                dest: temporary,
+                bytes: 64,
+            }],
+        );
+        let root = value("borrow.root", ScalarTy::Cell);
+        let aliased = value("borrow.aliased", ScalarTy::Cell);
+        let forty_two = value("borrow.forty_two", integer);
+        let answer = value("borrow.answer", integer);
+        let caller = function(
+            "mncs_opaque_alias_caller",
+            Vec::new(),
+            answer.clone(),
+            vec![
+                ScalarInst::Const {
+                    dest: forty_two.clone(),
+                    value: 42,
+                },
+                ScalarInst::CellAlloc {
+                    dest: root.clone(),
+                    bytes: 8,
+                },
+                ScalarInst::CellStore {
+                    cell: root.id.clone(),
+                    byte_offset: 0,
+                    width: SlotWidth::W64,
+                    value: forty_two.id.clone(),
+                },
+                ScalarInst::Call {
+                    dest: aliased.clone(),
+                    callee: "mncs_opaque_alias_child".to_owned(),
+                    args: vec![root.id.clone()],
+                },
+                ScalarInst::CellLoad {
+                    dest: answer.clone(),
+                    cell: aliased.id,
+                    byte_offset: 0,
+                    width: SlotWidth::W64,
+                },
+            ],
+        );
+        let scalar = ScalarModule {
+            functions: vec![child, caller],
+            unsupported: Vec::new(),
+            features: Vec::new(),
+            promise_decisions: Vec::new(),
+        };
+
+        JIT_ARENA_PEAK_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_ALLOCATED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_RESET_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_RECLAIMED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        clear_jit_failure_state();
+        with_jit_arena(|arena| arena.clear());
+        let mut session = JitSession::new(&scalar, &BTreeMap::new()).expect("build JIT");
+        let (status, returned) = session
+            .call("mncs_opaque_alias_caller", &[], 0)
+            .expect("call generated entry");
+        assert_eq!(status, ExecutionStatus::Returned);
+        assert_eq!(returned, 42);
+        assert_eq!(with_jit_arena(|arena| arena.len()), 8);
+        assert_eq!(
+            JIT_ARENA_ALLOCATED_BYTES.load(std::sync::atomic::Ordering::Relaxed),
+            72
+        );
+        assert_eq!(
+            JIT_ARENA_RECLAIMED_BYTES.load(std::sync::atomic::Ordering::Relaxed),
+            64
+        );
+        assert_eq!(
+            JIT_ARENA_RESET_COUNT.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert!(!JIT_OOB.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!JIT_EXHAUSTED.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn recursive_call_region_clone_reclaims_unreachable_cells_and_shares_caller_tail() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
+        JIT_ARENA_ALLOCATED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_RESET_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_RECLAIMED_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        JIT_ARENA_SITE_PROFILE_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
+        clear_jit_failure_state();
+
+        let shape = crate::lower::CellGraphShape {
+            nodes: vec![
+                crate::lower::CellGraphNode::Record {
+                    bytes: 16,
+                    refs: vec![(0, SlotWidth::W64, 1), (8, SlotWidth::W64, 1)],
+                },
+                crate::lower::CellGraphNode::Record {
+                    bytes: 16,
+                    refs: vec![(8, SlotWidth::W64, 1)],
+                },
+            ],
+            root: 0,
+        };
+        let shape_id = register_jit_arena_graph_shape(shape);
+        with_jit_arena(|arena| {
+            arena.clear();
+            arena.resize(64, 0);
+            arena[0..8].copy_from_slice(&123u64.to_le_bytes());
+            arena[8..16].copy_from_slice(&0u64.to_le_bytes());
+            arena[16..24].copy_from_slice(&456u64.to_le_bytes());
+            arena[24..32].copy_from_slice(&0u64.to_le_bytes());
+            arena[32..40].copy_from_slice(&999u64.to_le_bytes());
+            arena[40..48].copy_from_slice(&0u64.to_le_bytes());
+            arena[48..56].copy_from_slice(&16u64.to_le_bytes());
+            arena[56..64].copy_from_slice(&777u64.to_le_bytes());
+        });
+
+        let root = host_cell_rebase_graph(40, 16, u64::from(shape_id), 0);
+
+        assert_eq!(root, 16);
+        assert_eq!(with_jit_arena(|arena| arena.len()), 48);
+        assert_eq!(host_slot_load64(0), 123);
+        assert_eq!(host_slot_load64(16), 0);
+        assert_eq!(host_slot_load64(24), 32);
+        assert_eq!(host_slot_load64(32), 456);
+        assert_eq!(host_slot_load64(40), 0);
+        assert_eq!(
+            JIT_ARENA_ALLOCATED_BYTES.load(std::sync::atomic::Ordering::Relaxed),
+            32
+        );
+        assert_eq!(
+            JIT_ARENA_RECLAIMED_BYTES.load(std::sync::atomic::Ordering::Relaxed),
+            48
+        );
+        assert_eq!(
+            JIT_ARENA_RESET_COUNT.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+    }
+
+    #[test]
+    fn recursive_call_region_clone_preserves_finite_and_lane_graphs() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
+        JIT_ARENA_SITE_PROFILE_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
+        clear_jit_failure_state();
+
+        let shape = crate::lower::CellGraphShape {
+            nodes: vec![
+                crate::lower::CellGraphNode::Record {
+                    bytes: 24,
+                    refs: vec![
+                        (0, SlotWidth::W64, 1),
+                        (8, SlotWidth::W64, 2),
+                        (16, SlotWidth::W64, 3),
+                    ],
+                },
+                crate::lower::CellGraphNode::Finite {
+                    bytes: 24,
+                    variants: vec![
+                        (0, vec![]),
+                        (1, vec![(8, SlotWidth::W64, 4), (16, SlotWidth::W64, 1)]),
+                    ],
+                },
+                crate::lower::CellGraphNode::Lanes {
+                    count: 4,
+                    stride_bytes: 1,
+                    element: 5,
+                },
+                crate::lower::CellGraphNode::Record {
+                    bytes: 8,
+                    refs: vec![(0, SlotWidth::W64, 6)],
+                },
+                crate::lower::CellGraphNode::Record {
+                    bytes: 16,
+                    refs: vec![],
+                },
+                crate::lower::CellGraphNode::Word,
+                crate::lower::CellGraphNode::Lanes {
+                    count: 2,
+                    stride_bytes: 8,
+                    element: 7,
+                },
+                crate::lower::CellGraphNode::Record {
+                    bytes: 8,
+                    refs: vec![],
+                },
+            ],
+            root: 0,
+        };
+        let shape_id = register_jit_arena_graph_shape(shape);
+        with_jit_arena(|arena| {
+            arena.clear();
+            arena.resize(176, 0);
+            arena[8..16].copy_from_slice(&777u64.to_le_bytes());
+            arena[16..32].copy_from_slice(&[0xAA; 16]);
+            arena[32..40].copy_from_slice(&56u64.to_le_bytes());
+            arena[40..48].copy_from_slice(&96u64.to_le_bytes());
+            arena[48..56].copy_from_slice(&104u64.to_le_bytes());
+            arena[56..60].copy_from_slice(&1u32.to_le_bytes());
+            arena[64..72].copy_from_slice(&80u64.to_le_bytes());
+            arena[72..80].copy_from_slice(&8u64.to_le_bytes());
+            arena[80..88].copy_from_slice(&111u64.to_le_bytes());
+            arena[88..96].copy_from_slice(&333u64.to_le_bytes());
+            arena[96..100].copy_from_slice(&[1, 0, 1, 1]);
+            arena[104..112].copy_from_slice(&112u64.to_le_bytes());
+            arena[112..120].copy_from_slice(&128u64.to_le_bytes());
+            arena[120..128].copy_from_slice(&144u64.to_le_bytes());
+            arena[128..136].copy_from_slice(&42u64.to_le_bytes());
+            arena[144..152].copy_from_slice(&84u64.to_le_bytes());
+            arena[152..176].copy_from_slice(&[0xBB; 24]);
+        });
+
+        let root = host_cell_rebase_graph(32, 16, u64::from(shape_id), 0) as usize;
+
+        assert_eq!(root, 16);
+        assert!(with_jit_arena(|arena| arena.len()) < 176);
+        let (finite, visited, state) = with_jit_arena(|arena| {
+            (
+                cell_graph_read_slot(arena, root, SlotWidth::W64).unwrap() as usize,
+                cell_graph_read_slot(arena, root + 8, SlotWidth::W64).unwrap() as usize,
+                cell_graph_read_slot(arena, root + 16, SlotWidth::W64).unwrap() as usize,
+            )
+        });
+        assert_eq!(
+            with_jit_arena(|arena| cell_graph_read_slot(arena, finite, SlotWidth::W32).unwrap()),
+            1
+        );
+        let parsed = with_jit_arena(|arena| {
+            cell_graph_read_slot(arena, finite + 8, SlotWidth::W64).unwrap() as usize
+        });
+        let shared_tail = with_jit_arena(|arena| {
+            cell_graph_read_slot(arena, finite + 16, SlotWidth::W64).unwrap() as usize
+        });
+        assert_ne!(finite, 56);
+        assert_ne!(parsed, 80);
+        assert_eq!(shared_tail, 8);
+        assert_eq!(host_slot_load64(parsed as u64), 111);
+        let observed_visited = with_jit_arena(|arena| {
+            [
+                arena[visited],
+                arena[visited + 1],
+                arena[visited + 2],
+                arena[visited + 3],
+            ]
+        });
+        assert_eq!(observed_visited, [1, 0, 1, 1]);
+        assert_eq!(host_slot_load64(shared_tail as u64), 777);
+
+        let sequence = with_jit_arena(|arena| {
+            cell_graph_read_slot(arena, state, SlotWidth::W64).unwrap() as usize
+        });
+        let first = with_jit_arena(|arena| {
+            cell_graph_read_slot(arena, sequence, SlotWidth::W64).unwrap() as usize
+        });
+        let second = with_jit_arena(|arena| {
+            cell_graph_read_slot(arena, sequence + 8, SlotWidth::W64).unwrap() as usize
+        });
+        assert_ne!(sequence, 112);
+        assert_ne!(first, 128);
+        assert_ne!(second, 144);
+        assert_eq!(host_slot_load64(first as u64), 42);
+        assert_eq!(host_slot_load64(second as u64), 84);
+        assert!(!JIT_OOB.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!JIT_EXHAUSTED.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn jit_recursive_call_copy_resolves_colliding_nominal_names_by_identity() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
+        let target_identity = id("test.Node");
+        let program = mncs_model::Program {
+            schema_version: mncs_model::SUPPORTED_SCHEMA_VERSION.to_owned(),
+            module: "test".to_owned(),
+            dependencies: Vec::new(),
+            finite_types: Vec::new(),
+            record_types: vec![
+                mncs_model::RecordType {
+                    identity: id("other.Node"),
+                    name: "Node".to_owned(),
+                    fields: vec![mncs_model::RecordField {
+                        name: "value".to_owned(),
+                        field_type: "u64".to_owned(),
+                    }],
+                },
+                mncs_model::RecordType {
+                    identity: target_identity.clone(),
+                    name: "Node".to_owned(),
+                    fields: vec![mncs_model::RecordField {
+                        name: "next".to_owned(),
+                        field_type: target_identity.0.clone(),
+                    }],
+                },
+            ],
+            assumptions: Vec::new(),
+            binding_table: None,
+            functions: Vec::new(),
+            generic_specializations: Vec::new(),
+        };
+        let shape = crate::lower::cell_graph_shape_for_ty(
+            &program,
+            &mncs_model::BodyType::Record {
+                identity: target_identity,
+                name: "Node".to_owned(),
+            },
+        )
+        .expect("identity-resolved recursive result shape");
+        assert_eq!(shape.nodes.len(), 1);
+        let shape_id = register_jit_arena_graph_shape(shape);
+
+        let zero = value(
+            "graph.make.zero",
+            ScalarTy::Int(IntegerType {
+                bits: 32,
+                signed: false,
+            }),
+        );
+        let child_cell = value("graph.make.child", ScalarTy::Cell);
+        let root_cell = value("graph.make.root", ScalarTy::Cell);
+        let make = function(
+            "mncs_graph_make",
+            Vec::new(),
+            root_cell.clone(),
+            vec![
+                ScalarInst::Const {
+                    dest: zero.clone(),
+                    value: 0,
+                },
+                ScalarInst::CellAlloc {
+                    dest: child_cell.clone(),
+                    bytes: 8,
+                },
+                ScalarInst::CellStore {
+                    cell: child_cell.id.clone(),
+                    byte_offset: 0,
+                    width: SlotWidth::W32,
+                    value: zero.id,
+                },
+                ScalarInst::CellAlloc {
+                    dest: root_cell.clone(),
+                    bytes: 8,
+                },
+                ScalarInst::CellStore {
+                    cell: root_cell.id.clone(),
+                    byte_offset: 0,
+                    width: SlotWidth::W32,
+                    value: child_cell.id,
+                },
+            ],
+        );
+
+        let read_arg = value("graph.read.arg", ScalarTy::Cell);
+        let read_result = value("graph.read.result", ScalarTy::Cell);
+        let read = function(
+            "mncs_graph_read",
+            vec![read_arg.clone()],
+            read_result.clone(),
+            vec![ScalarInst::CellLoad {
+                dest: read_result,
+                cell: read_arg.id,
+                byte_offset: 0,
+                width: SlotWidth::W32,
+            }],
+        );
+
+        let main_root = value("graph.main.root", ScalarTy::Cell);
+        let main_result = value("graph.main.result", ScalarTy::Cell);
+        let main = function(
+            "mncs_graph_main",
+            Vec::new(),
+            main_result.clone(),
+            vec![
+                ScalarInst::Call {
+                    dest: main_root.clone(),
+                    callee: "mncs_graph_make".to_owned(),
+                    args: Vec::new(),
+                },
+                ScalarInst::Call {
+                    dest: main_result,
+                    callee: "mncs_graph_read".to_owned(),
+                    args: vec![main_root.id],
+                },
+            ],
+        );
+        let scalar = ScalarModule {
+            functions: vec![make, read, main],
+            unsupported: Vec::new(),
+            features: Vec::new(),
+            promise_decisions: Vec::new(),
+        };
+        let graph_shapes = BTreeMap::from([
+            ("mncs_graph_make".to_owned(), shape_id),
+            ("mncs_graph_read".to_owned(), shape_id),
+        ]);
+
+        with_jit_arena(|arena| {
+            arena.clear();
+            arena.resize(8, 0);
+        });
+        clear_jit_failure_state();
+        let mut session = JitSession::new_with_loop_regions_and_graph_shapes(
+            &scalar,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &graph_shapes,
+        )
+        .expect("build graph-copy JIT");
+        let (status, returned) = session
+            .call("mncs_graph_main", &[], 0)
+            .expect("run recursive graph-copy JIT");
+
+        assert_eq!(status, ExecutionStatus::Returned);
+        assert_eq!(returned, 16);
+        assert_eq!(with_jit_arena(|arena| arena.len()), 24);
+        assert_eq!(host_slot_load32(16), 0);
+        assert!(!JIT_OOB.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!JIT_EXHAUSTED.load(std::sync::atomic::Ordering::Relaxed));
+    }
 }
 
 #[cfg(test)]
@@ -5884,9 +7783,6 @@ mod loop_region_tests {
         let header_bound = value("header.bound", u64_ty);
         let condition = value("header.condition", ScalarTy::Bool);
         let body_index = value("body.index", u64_ty);
-        let body_carry = value("body.carry", ScalarTy::Cell);
-        let body_dead = value("body.dead", ScalarTy::Cell);
-        let body_bound = value("body.bound", u64_ty);
         let next_index = value("body.next_index", u64_ty);
         let next_carry = value("body.next_carry", ScalarTy::Cell);
         let loaded_carry = value("body.loaded_carry", u64_ty);
@@ -5949,24 +7845,14 @@ mod loop_region_tests {
                     term: ScalarTerm::Branch {
                         cond: condition.id.clone(),
                         then_target: id("body"),
-                        then_args: vec![
-                            header_index.id.clone(),
-                            header_carry.id.clone(),
-                            header_dead.id.clone(),
-                            header_bound.id.clone(),
-                        ],
+                        then_args: vec![header_index.id.clone()],
                         else_target: id("done"),
                         else_args: vec![header_index.id.clone()],
                     },
                 },
                 ScalarBlock {
                     id: id("body"),
-                    params: vec![
-                        body_index.clone(),
-                        body_carry.clone(),
-                        body_dead.clone(),
-                        body_bound.clone(),
-                    ],
+                    params: vec![body_index.clone()],
                     insts: vec![
                         ScalarInst::Integer {
                             dest: next_index.clone(),
@@ -5978,7 +7864,7 @@ mod loop_region_tests {
                         },
                         ScalarInst::CellLoad {
                             dest: loaded_carry.clone(),
-                            cell: body_carry.id.clone(),
+                            cell: header_carry.id.clone(),
                             byte_offset: 0,
                             width: SlotWidth::W64,
                         },
@@ -5998,8 +7884,8 @@ mod loop_region_tests {
                         args: vec![
                             next_index.id.clone(),
                             next_carry.id.clone(),
-                            body_dead.id.clone(),
-                            body_bound.id.clone(),
+                            header_dead.id.clone(),
+                            header_bound.id.clone(),
                         ],
                     },
                 },
@@ -6030,6 +7916,154 @@ mod loop_region_tests {
             module,
             BTreeMap::from([(header_carry.id, shape.clone()), (header_dead.id, shape)]),
         )
+    }
+
+    fn sequence_replace_loop_module() -> ScalarModule {
+        let u64_ty = ScalarTy::Int(IntegerType {
+            bits: 64,
+            signed: false,
+        });
+        let zero = value("replace.entry.zero", u64_ty);
+        let one = value("replace.entry.one", u64_ty);
+        let bound = value("replace.entry.bound", u64_ty);
+        let slot = value("replace.entry.slot", u64_ty);
+        let replacement = value("replace.entry.replacement", u64_ty);
+        let seed = value("replace.entry.seed", ScalarTy::Cell);
+        let header_index = value("replace.header.index", u64_ty);
+        let header_carry = value("replace.header.carry", ScalarTy::Cell);
+        let header_condition = value("replace.header.condition", ScalarTy::Bool);
+        let body_index = value("replace.body.index", u64_ty);
+        let next_index = value("replace.body.next_index", u64_ty);
+        let next_carry = value("replace.body.next_carry", ScalarTy::Cell);
+        let loaded = value("replace.body.loaded", u64_ty);
+        let finished = value("replace.body.finished", ScalarTy::Bool);
+        let answer = value("replace.done.answer", u64_ty);
+        let subject = id("replace.body.increment");
+        let function = ScalarFunction {
+            export_name: "mncs_sequence_replace_reuse_regression".to_owned(),
+            params: Vec::new(),
+            result: answer.clone(),
+            blocks: vec![
+                ScalarBlock {
+                    id: id("replace.entry"),
+                    params: Vec::new(),
+                    insts: vec![
+                        ScalarInst::Const {
+                            dest: zero.clone(),
+                            value: 0,
+                        },
+                        ScalarInst::Const {
+                            dest: one.clone(),
+                            value: 1,
+                        },
+                        ScalarInst::Const {
+                            dest: bound.clone(),
+                            value: 1_024,
+                        },
+                        ScalarInst::Const {
+                            dest: slot.clone(),
+                            value: 0,
+                        },
+                        ScalarInst::Const {
+                            dest: replacement.clone(),
+                            value: 7,
+                        },
+                        ScalarInst::CellAlloc {
+                            dest: seed.clone(),
+                            bytes: 32 * 8,
+                        },
+                    ],
+                    term: ScalarTerm::Jump {
+                        target: id("replace.header"),
+                        args: vec![zero.id.clone(), seed.id.clone()],
+                    },
+                },
+                ScalarBlock {
+                    id: id("replace.header"),
+                    params: vec![header_index.clone(), header_carry.clone()],
+                    insts: vec![ScalarInst::Compare {
+                        dest: header_condition.clone(),
+                        predicate: "lt".to_owned(),
+                        operand: IntegerType {
+                            bits: 64,
+                            signed: false,
+                        },
+                        lhs: header_index.id.clone(),
+                        rhs: bound.id.clone(),
+                    }],
+                    term: ScalarTerm::Branch {
+                        cond: header_condition.id.clone(),
+                        then_target: id("replace.body"),
+                        then_args: vec![header_index.id.clone()],
+                        else_target: id("replace.done"),
+                        else_args: vec![zero.id.clone()],
+                    },
+                },
+                ScalarBlock {
+                    id: id("replace.body"),
+                    params: vec![body_index.clone()],
+                    insts: vec![
+                        ScalarInst::SequenceReplace {
+                            dest: next_carry.clone(),
+                            source: header_carry.id.clone(),
+                            index: slot.id.clone(),
+                            element: replacement.id.clone(),
+                            bound: mncs_model::SequenceBound::Exact(32),
+                            evidence: mncs_model::BoundsEvidence::StaticExact,
+                            length: 32,
+                            element_width: SlotWidth::W64,
+                        },
+                        ScalarInst::Integer {
+                            dest: next_index.clone(),
+                            operator: "add".to_owned(),
+                            intent: ArithmeticIntent::Wrapping,
+                            lhs: body_index.id.clone(),
+                            rhs: one.id.clone(),
+                            promise: wrapping_promise(&subject),
+                        },
+                        ScalarInst::Compare {
+                            dest: finished.clone(),
+                            predicate: "eq".to_owned(),
+                            operand: IntegerType {
+                                bits: 64,
+                                signed: false,
+                            },
+                            lhs: next_index.id.clone(),
+                            rhs: bound.id.clone(),
+                        },
+                        ScalarInst::CellLoad {
+                            dest: loaded.clone(),
+                            cell: next_carry.id.clone(),
+                            byte_offset: 0,
+                            width: SlotWidth::W64,
+                        },
+                    ],
+                    term: ScalarTerm::Branch {
+                        cond: finished.id.clone(),
+                        then_target: id("replace.done"),
+                        then_args: vec![loaded.id.clone()],
+                        else_target: id("replace.header"),
+                        else_args: vec![next_index.id.clone(), next_carry.id.clone()],
+                    },
+                },
+                ScalarBlock {
+                    id: id("replace.done"),
+                    params: vec![answer.clone()],
+                    insts: Vec::new(),
+                    term: ScalarTerm::Return {
+                        value: answer.id.clone(),
+                    },
+                },
+            ],
+            promises: Vec::new(),
+            promise_decisions: Vec::new(),
+        };
+        ScalarModule {
+            functions: vec![function],
+            unsupported: Vec::new(),
+            features: vec!["canonical_composite_cells".to_owned()],
+            promise_decisions: Vec::new(),
+        }
     }
 
     fn reset_arena_metrics() {
@@ -6079,6 +8113,66 @@ mod loop_region_tests {
         assert_eq!(with_jit_arena(|arena| arena.len()), 16 * 1_024);
         eprintln!(
             "loop arena telemetry: peak_bytes={peak} allocated_bytes={allocated} reclaimed_bytes={reclaimed} resets={resets}"
+        );
+    }
+
+    #[test]
+    fn jit_reuses_unique_sequence_replace_cells_inside_bounded_loops() {
+        let _guard = JIT_CELL_TEST_LOCK.lock().expect("JIT test lock");
+        let scalar = sequence_replace_loop_module();
+        let function = &scalar.functions[0];
+        let reusable = scalar_sequence_replace_reuse_sources(function);
+        assert!(reusable.contains(&id("replace.header.carry")));
+        let optimized_plan = plan_scalar_loop_regions(function, &BTreeMap::new());
+        assert!(optimized_plan.headers.is_empty());
+        let optimized_plans = BTreeMap::from([(function.export_name.clone(), optimized_plan)]);
+
+        reset_arena_metrics();
+        let baseline_started = std::time::Instant::now();
+        let mut baseline = JitSession::new_with_loop_regions_and_sequence_reuse(
+            &scalar,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            false,
+        )
+        .expect("build copy-per-update baseline");
+        let (baseline_status, baseline_value) = baseline
+            .call("mncs_sequence_replace_reuse_regression", &[], 0)
+            .expect("execute copy-per-update baseline");
+        let baseline_elapsed = baseline_started.elapsed();
+        let baseline_peak = JIT_ARENA_PEAK_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        let baseline_allocated =
+            JIT_ARENA_ALLOCATED_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(baseline_status, ExecutionStatus::Returned);
+        assert_eq!(baseline_value, 7);
+
+        drop(baseline);
+        reset_arena_metrics();
+        let optimized_started = std::time::Instant::now();
+        let mut optimized = JitSession::new_with_loop_regions_and_sequence_reuse(
+            &scalar,
+            &BTreeMap::new(),
+            &optimized_plans,
+            true,
+        )
+        .expect("build owned-cell reuse path");
+        let (optimized_status, optimized_value) = optimized
+            .call("mncs_sequence_replace_reuse_regression", &[], 0)
+            .expect("execute owned-cell reuse path");
+        let optimized_elapsed = optimized_started.elapsed();
+        let optimized_peak = JIT_ARENA_PEAK_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        let optimized_allocated =
+            JIT_ARENA_ALLOCATED_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(optimized_status, ExecutionStatus::Returned);
+        assert_eq!(optimized_value, baseline_value);
+        assert_eq!(optimized_allocated, 32 * 8);
+        assert_eq!(optimized_peak, 32 * 8);
+        assert!(baseline_peak > optimized_peak);
+        assert!(baseline_allocated > optimized_allocated);
+        eprintln!(
+            "sequence replace arena telemetry: before_peak_bytes={baseline_peak} before_allocated_bytes={baseline_allocated} before_elapsed_ms={} after_peak_bytes={optimized_peak} after_allocated_bytes={optimized_allocated} after_elapsed_ms={}",
+            baseline_elapsed.as_millis(),
+            optimized_elapsed.as_millis()
         );
     }
 }

@@ -184,6 +184,36 @@ pub(crate) enum CopyShape {
     },
 }
 
+/// Recursive canonical-cell layout used only for dynamic region copy-out.
+/// Unlike `CopyShape`, child edges point into a finite type graph so linked
+/// values can be traversed until they reach cells owned by the caller.
+#[derive(Debug, Clone)]
+pub(crate) struct CellGraphShape {
+    pub(crate) nodes: Vec<CellGraphNode>,
+    pub(crate) root: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum CellGraphNode {
+    /// Temporary builder placeholder for a recursive type edge. Completed
+    /// descriptors never contain this variant.
+    Pending,
+    Word,
+    Record {
+        bytes: u32,
+        refs: Vec<(u32, SlotWidth, usize)>,
+    },
+    Finite {
+        bytes: u32,
+        variants: Vec<(u32, Vec<(u32, SlotWidth, usize)>)>,
+    },
+    Lanes {
+        count: u32,
+        stride_bytes: u32,
+        element: usize,
+    },
+}
+
 /// Whether an SSA value type needs region copying: `Cell` shapes copy and
 /// `Word` values ride in locals untouched. Packed bounded views are words in
 /// the WASM ABI, so they are preserved without trying to rebase their
@@ -498,6 +528,494 @@ pub(crate) fn cell_copy_shape_for_ty(
     match copy_class_of_ty(ty, program, &refmap, &composites).ok()? {
         CopyClass::Cell(shape) => Some(shape),
         CopyClass::Word => None,
+    }
+}
+
+struct CellGraphBuilder<'a> {
+    program: &'a mncs_model::Program,
+    refmap: &'a NominalRefMap,
+    composites: &'a CompositeInfo,
+    nodes: Vec<CellGraphNode>,
+    types: BTreeMap<String, usize>,
+}
+
+impl CellGraphBuilder<'_> {
+    fn nominal_identity_for_spelling(&self, spelling: &str) -> Result<Option<SemanticId>, String> {
+        let exact = self
+            .program
+            .record_types
+            .iter()
+            .map(|record| &record.identity)
+            .chain(
+                self.program
+                    .finite_types
+                    .iter()
+                    .map(|finite| &finite.identity),
+            )
+            .filter(|identity| identity.0 == spelling)
+            .cloned()
+            .collect::<Vec<_>>();
+        if exact.len() == 1 {
+            return Ok(exact.into_iter().next());
+        }
+        if exact.len() > 1 {
+            return Err(format!("nominal type identity {spelling:?} is ambiguous"));
+        }
+
+        let named = self
+            .program
+            .record_types
+            .iter()
+            .filter(|record| record.name == spelling)
+            .map(|record| &record.identity)
+            .chain(
+                self.program
+                    .finite_types
+                    .iter()
+                    .filter(|finite| finite.name == spelling)
+                    .map(|finite| &finite.identity),
+            )
+            .cloned()
+            .collect::<Vec<_>>();
+        match named.len() {
+            0 => Ok(None),
+            1 => Ok(named.into_iter().next()),
+            _ => Err(format!(
+                "nominal type spelling {spelling:?} resolves to multiple identities"
+            )),
+        }
+    }
+
+    fn canonical_type_key(&self, ty: &BodyType) -> Result<String, String> {
+        match ty {
+            BodyType::Record { identity, .. } | BodyType::Finite { identity, .. } => {
+                Ok(identity.0.clone())
+            }
+            BodyType::Sequence { element, bound } => Ok(format!(
+                "sequence<{};{}>",
+                self.canonical_type_key(element)?,
+                bound.canonical_text()
+            )),
+            BodyType::Vector { element, lanes } => Ok(format!(
+                "vector<{},{}>",
+                self.canonical_type_key(element)?,
+                lanes
+            )),
+            _ => Ok(ty.canonical_identity()),
+        }
+    }
+
+    fn key_for_spelling(&self, spelling: &str) -> Result<String, String> {
+        if let Some(identity) = self.nominal_identity_for_spelling(spelling)? {
+            return Ok(identity.0);
+        }
+        let ty = BodyType::from_semantic_name(spelling);
+        match ty {
+            BodyType::Sequence { .. } | BodyType::Vector { .. } => self.canonical_type_key(&ty),
+            _ => Ok(spelling.to_owned()),
+        }
+    }
+
+    fn push_spelling(&mut self, spelling: &str) -> Result<usize, String> {
+        let key = self.key_for_spelling(spelling)?;
+        if let Some(index) = self.types.get(&key) {
+            return Ok(*index);
+        }
+        let index = self.nodes.len();
+        self.types.insert(key, index);
+        // Install a placeholder before descending so recursive declarations
+        // can refer to this node without expanding the type forever.
+        self.nodes.push(CellGraphNode::Pending);
+        let node = self.build_node(spelling)?;
+        self.nodes[index] = node;
+        Ok(index)
+    }
+
+    fn push_type(&mut self, ty: &BodyType) -> Result<usize, String> {
+        if let BodyType::Sequence {
+            element,
+            bound: mncs_model::SequenceBound::Exact(length),
+        } = ty
+        {
+            let key = self.canonical_type_key(ty)?;
+            if let Some(index) = self.types.get(&key) {
+                return Ok(*index);
+            }
+            let index = self.nodes.len();
+            self.types.insert(key, index);
+            self.nodes.push(CellGraphNode::Pending);
+            let element = self.push_type(element)?;
+            self.nodes[index] = CellGraphNode::Lanes {
+                count: *length,
+                stride_bytes: 8,
+                element,
+            };
+            return Ok(index);
+        }
+        match ty {
+            BodyType::Record { identity, .. } | BodyType::Finite { identity, .. } => {
+                self.push_spelling(&identity.0)
+            }
+            _ => self.push_spelling(&ty.semantic_name()),
+        }
+    }
+
+    fn push_ref(&mut self, spelling: &str) -> Result<usize, String> {
+        let index = self.push_spelling(spelling)?;
+        if matches!(self.nodes[index], CellGraphNode::Word) {
+            return Err(format!(
+                "canonical cell reference {spelling:?} resolves to a word"
+            ));
+        }
+        Ok(index)
+    }
+
+    fn build_node(&mut self, spelling: &str) -> Result<CellGraphNode, String> {
+        let nominal_identity = self.nominal_identity_for_spelling(spelling)?;
+        if let Some((identity, fields)) = nominal_identity.as_ref().and_then(|identity| {
+            self.program
+                .record_types
+                .iter()
+                .find(|record| &record.identity == identity)
+                .map(|record| (record.identity.clone(), record.fields.clone()))
+        }) {
+            let layout = self
+                .refmap
+                .records
+                .get(&identity)
+                .ok_or_else(|| format!("record {spelling:?} has no canonical layout"))?
+                .clone();
+            if layout.len() != fields.len() {
+                return Err(format!(
+                    "record {spelling:?} layout does not match its declaration"
+                ));
+            }
+            let mut refs = Vec::new();
+            for (index, (name, width, is_ref)) in layout.iter().enumerate() {
+                if !is_ref {
+                    continue;
+                }
+                let field_type = fields
+                    .iter()
+                    .find(|field| &field.name == name)
+                    .map(|field| field.field_type.clone())
+                    .ok_or_else(|| format!("record field {name:?} is missing"))?;
+                let child = self.push_ref(&field_type)?;
+                refs.push(((index as u32).saturating_mul(8), *width, child));
+            }
+            return Ok(CellGraphNode::Record {
+                bytes: (fields.len() as u32).saturating_mul(8),
+                refs,
+            });
+        }
+        if let Some((identity, variants)) = nominal_identity.as_ref().and_then(|identity| {
+            self.program
+                .finite_types
+                .iter()
+                .find(|finite| &finite.identity == identity)
+                .map(|finite| (finite.identity.clone(), finite.variants.clone()))
+        }) {
+            if !self.composites.is_boxed_finite(&identity) {
+                return Ok(CellGraphNode::Word);
+            }
+            let layouts = self
+                .refmap
+                .finites
+                .get(&identity)
+                .ok_or_else(|| format!("boxed finite {spelling:?} has no canonical layout"))?
+                .clone();
+            let mut graph_variants = Vec::with_capacity(variants.len());
+            let mut bytes = 8u32;
+            for variant in variants {
+                let layout = layouts.get(&variant.discriminant).ok_or_else(|| {
+                    format!(
+                        "finite variant {:?} has no canonical layout",
+                        variant.discriminant
+                    )
+                })?;
+                if layout.len() != variant.payload.len() {
+                    return Err(format!(
+                        "finite variant {:?} layout does not match its declaration",
+                        variant.discriminant
+                    ));
+                }
+                bytes = bytes.max((layout.len() as u32 + 1).saturating_mul(8));
+                let mut refs = Vec::new();
+                for (index, (name, width, is_ref)) in layout.iter().enumerate() {
+                    if !is_ref {
+                        continue;
+                    }
+                    let field_type = variant
+                        .payload
+                        .iter()
+                        .find(|field| &field.name == name)
+                        .map(|field| field.field_type.clone())
+                        .ok_or_else(|| format!("finite payload field {name:?} is missing"))?;
+                    let child = self.push_ref(&field_type)?;
+                    let offset = (index as u32 + 1).saturating_mul(8);
+                    refs.push((offset, *width, child));
+                }
+                graph_variants.push((variant.discriminant, refs));
+            }
+            return Ok(CellGraphNode::Finite {
+                bytes,
+                variants: graph_variants,
+            });
+        }
+        match BodyType::from_semantic_name(spelling) {
+            BodyType::Sequence {
+                element,
+                bound: mncs_model::SequenceBound::Exact(length),
+            } => {
+                let element_spelling = element.semantic_name();
+                let element = self.push_spelling(&element_spelling)?;
+                Ok(CellGraphNode::Lanes {
+                    count: length,
+                    stride_bytes: 8,
+                    element,
+                })
+            }
+            BodyType::Vector { element, lanes } => {
+                let BodyType::Integer(integer) = *element else {
+                    return Err("vector lanes must be integers".to_owned());
+                };
+                let key = format!("vector-lane-word:{}", integer.bits);
+                let element = if let Some(index) = self.types.get(&key) {
+                    *index
+                } else {
+                    let index = self.nodes.len();
+                    self.nodes.push(CellGraphNode::Word);
+                    self.types.insert(key, index);
+                    index
+                };
+                Ok(CellGraphNode::Lanes {
+                    count: lanes,
+                    stride_bytes: if integer.bits == 64 { 8 } else { 4 },
+                    element,
+                })
+            }
+            BodyType::Sequence {
+                bound: mncs_model::SequenceBound::UpTo(_),
+                ..
+            } => Ok(CellGraphNode::Word),
+            _ => Ok(CellGraphNode::Word),
+        }
+    }
+}
+
+/// Resolve a bounded graph layout for recursive canonical values. Bounded
+/// views still refuse reclamation because their packed offsets need a
+/// separate rebase rule.
+pub(crate) fn cell_graph_shape_for_ty(
+    program: &mncs_model::Program,
+    ty: &BodyType,
+) -> Option<CellGraphShape> {
+    fn nominal_type_for_spelling(
+        spelling: &str,
+        program: &mncs_model::Program,
+    ) -> Result<Option<BodyType>, ()> {
+        let exact_record = program
+            .record_types
+            .iter()
+            .find(|record| record.identity.0 == spelling);
+        if let Some(record) = exact_record {
+            return Ok(Some(BodyType::Record {
+                identity: record.identity.clone(),
+                name: record.name.clone(),
+            }));
+        }
+        let exact_finite = program
+            .finite_types
+            .iter()
+            .find(|finite| finite.identity.0 == spelling);
+        if let Some(finite) = exact_finite {
+            return Ok(Some(BodyType::Finite {
+                identity: finite.identity.clone(),
+                name: finite.name.clone(),
+            }));
+        }
+
+        let named = program
+            .record_types
+            .iter()
+            .filter(|record| record.name == spelling)
+            .map(|record| BodyType::Record {
+                identity: record.identity.clone(),
+                name: record.name.clone(),
+            })
+            .chain(
+                program
+                    .finite_types
+                    .iter()
+                    .filter(|finite| finite.name == spelling)
+                    .map(|finite| BodyType::Finite {
+                        identity: finite.identity.clone(),
+                        name: finite.name.clone(),
+                    }),
+            )
+            .collect::<Vec<_>>();
+        match named.len() {
+            0 => Ok(None),
+            1 => Ok(named.into_iter().next()),
+            _ => Err(()),
+        }
+    }
+
+    fn contains_view_spelling(
+        spelling: &str,
+        program: &mncs_model::Program,
+        visiting: &mut BTreeSet<String>,
+    ) -> Option<bool> {
+        if let Some(ty) = nominal_type_for_spelling(spelling, program).ok()? {
+            return contains_view_type(&ty, program, visiting);
+        }
+        let ty = BodyType::from_semantic_name(spelling);
+        if matches!(&ty, BodyType::Named(name) if name == spelling) {
+            Some(false)
+        } else {
+            contains_view_type(&ty, program, visiting)
+        }
+    }
+
+    fn contains_view_type(
+        ty: &BodyType,
+        program: &mncs_model::Program,
+        visiting: &mut BTreeSet<String>,
+    ) -> Option<bool> {
+        match ty {
+            BodyType::Record { identity, .. } => {
+                let record = program
+                    .record_types
+                    .iter()
+                    .find(|record| &record.identity == identity)?;
+                if !visiting.insert(identity.0.clone()) {
+                    return Some(false);
+                }
+                let mut found = false;
+                for field in &record.fields {
+                    found |= contains_view_spelling(&field.field_type, program, visiting)?;
+                }
+                visiting.remove(&identity.0);
+                Some(found)
+            }
+            BodyType::Finite { identity, .. } => {
+                let finite = program
+                    .finite_types
+                    .iter()
+                    .find(|finite| &finite.identity == identity)?;
+                if !visiting.insert(identity.0.clone()) {
+                    return Some(false);
+                }
+                let mut found = false;
+                for variant in &finite.variants {
+                    for field in &variant.payload {
+                        found |= contains_view_spelling(&field.field_type, program, visiting)?;
+                    }
+                }
+                visiting.remove(&identity.0);
+                Some(found)
+            }
+            BodyType::Sequence {
+                bound: mncs_model::SequenceBound::UpTo(_),
+                ..
+            } => Some(true),
+            BodyType::Sequence {
+                element,
+                bound: mncs_model::SequenceBound::Exact(_),
+            }
+            | BodyType::Vector { element, .. } => contains_view_type(element, program, visiting),
+            BodyType::Sequence { .. } => Some(true),
+            BodyType::Named(spelling) => contains_view_spelling(spelling, program, visiting),
+            _ => Some(false),
+        }
+    }
+
+    if contains_view_type(ty, program, &mut BTreeSet::new())? {
+        return None;
+    }
+    let composites = CompositeInfo::from_program(program);
+    let refmap = NominalRefMap::from_program(program, &composites);
+    let mut builder = CellGraphBuilder {
+        program,
+        refmap: &refmap,
+        composites: &composites,
+        nodes: Vec::new(),
+        types: BTreeMap::new(),
+    };
+    let root = builder.push_type(ty).ok()?;
+    if matches!(
+        builder.nodes[root],
+        CellGraphNode::Word | CellGraphNode::Pending
+    ) {
+        return None;
+    }
+    Some(CellGraphShape {
+        nodes: builder.nodes,
+        root,
+    })
+}
+
+#[cfg(test)]
+mod cell_graph_shape_tests {
+    use super::*;
+    use mncs_model::{Program, RecordField, RecordType};
+
+    #[test]
+    fn recursive_record_shape_uses_identity_when_short_names_collide() {
+        let identity = SemanticId("test.Node".to_owned());
+        let program = Program {
+            schema_version: mncs_model::SUPPORTED_SCHEMA_VERSION.to_owned(),
+            module: "test".to_owned(),
+            dependencies: Vec::new(),
+            finite_types: Vec::new(),
+            record_types: vec![
+                RecordType {
+                    identity: SemanticId("other.Node".to_owned()),
+                    name: "Node".to_owned(),
+                    fields: vec![
+                        RecordField {
+                            name: "left".to_owned(),
+                            field_type: "u64".to_owned(),
+                        },
+                        RecordField {
+                            name: "right".to_owned(),
+                            field_type: "u64".to_owned(),
+                        },
+                    ],
+                },
+                RecordType {
+                    identity: identity.clone(),
+                    name: "Node".to_owned(),
+                    fields: vec![RecordField {
+                        name: "next".to_owned(),
+                        field_type: identity.0.clone(),
+                    }],
+                },
+            ],
+            assumptions: Vec::new(),
+            binding_table: None,
+            functions: Vec::new(),
+            generic_specializations: Vec::new(),
+        };
+
+        let shape = cell_graph_shape_for_ty(
+            &program,
+            &BodyType::Record {
+                identity,
+                name: "Node".to_owned(),
+            },
+        )
+        .expect("identity-resolved recursive record has a bounded node graph");
+
+        assert_eq!(shape.root, 0);
+        assert_eq!(shape.nodes.len(), 1);
+        assert!(matches!(
+            &shape.nodes[0],
+            CellGraphNode::Record {
+                bytes: 8,
+                refs,
+            } if refs == &vec![(0, SlotWidth::W32, 0)]
+        ));
     }
 }
 
@@ -2691,7 +3209,9 @@ fn lower_instruction(
             intent,
         } => {
             if !matches!(intent, ArithmeticIntent::Wrapping) {
-                return Err(format!("portable WASM scalar vector realization does not yet support {intent:?} lane arithmetic"));
+                return Err(format!(
+                    "portable WASM scalar vector realization does not yet support {intent:?} lane arithmetic"
+                ));
             }
             let dest = dest_local(layout, instruction)?;
             let left = operand_local(layout, instruction, 0)?;
@@ -4168,7 +4688,7 @@ fn emit_unsigned_i64_overflow_trap(
         _ => {
             return Err(format!(
                 "checked unsigned i64 operator {operator} is unsupported"
-            ))
+            ));
         }
     }
     Ok(())
