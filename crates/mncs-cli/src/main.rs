@@ -1071,6 +1071,26 @@ fn admit_provider_descriptors(
     Ok(registry)
 }
 
+fn resolve_application_identity_hash_library(
+    libraries: &[PathBuf],
+    build_time_library: &Path,
+) -> io::Result<(PathBuf, PathBuf)> {
+    for library in libraries
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(std::iter::once(build_time_library))
+    {
+        let source = library.join("std/sha256.mncs");
+        if source.is_file() {
+            return Ok((fs::canonicalize(library)?, fs::canonicalize(source)?));
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "std/sha256.mncs was not found in selected runtime or build-time libraries",
+    ))
+}
+
 fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
     let application_started = Instant::now();
     let descriptor_path = options
@@ -1163,12 +1183,14 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
                 return ExitCode::from(4);
             }
         };
-    let standard_library = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library");
-    let identity_hash_source = standard_library.join("std/sha256.mncs");
-    let identity_hash_source = match fs::canonicalize(&identity_hash_source) {
-        Ok(path) => path,
+    let build_time_library = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library");
+    let (standard_library, identity_hash_source) = match resolve_application_identity_hash_library(
+        &libraries,
+        &build_time_library,
+    ) {
+        Ok(paths) => paths,
         Err(error) => {
-            eprintln!("error: native SHA-256 standard library source is unavailable: {error}");
+            eprintln!("error: native SHA-256 standard library source is unavailable in the selected runtime or build-time libraries: {error}");
             return ExitCode::from(4);
         }
     };
@@ -1482,6 +1504,107 @@ mod application_environment_tests {
         assert!(validate_application_environment_limits(&environment)
             .expect_err("per-value bound remains finite")
             .contains("key/value contract"));
+    }
+}
+
+#[cfg(test)]
+mod application_identity_library_tests {
+    use super::resolve_application_identity_hash_library;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{fs, path::PathBuf};
+
+    struct TemporaryDirectory(PathBuf);
+
+    impl TemporaryDirectory {
+        fn new() -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock after epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "mncs-application-identity-library-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).expect("create isolated library fixture");
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TemporaryDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn add_sha256_source(library: &std::path::Path) -> PathBuf {
+        let source = library.join("std/sha256.mncs");
+        fs::create_dir_all(source.parent().expect("SHA-256 source parent"))
+            .expect("create standard library fixture");
+        fs::write(&source, "fixture").expect("write SHA-256 source fixture");
+        source
+    }
+
+    #[test]
+    fn selected_runtime_library_takes_precedence_over_build_time_library() {
+        let fixture = TemporaryDirectory::new();
+        let runtime_library = fixture.path().join("runtime");
+        let build_time_library = fixture.path().join("build-time");
+        add_sha256_source(&runtime_library);
+        add_sha256_source(&build_time_library);
+
+        let (library, source) = resolve_application_identity_hash_library(
+            std::slice::from_ref(&runtime_library),
+            &build_time_library,
+        )
+        .expect("resolve selected runtime SHA-256 library");
+
+        assert_eq!(library, fs::canonicalize(runtime_library).unwrap());
+        assert_eq!(
+            source,
+            fs::canonicalize(fixture.path().join("runtime/std/sha256.mncs")).unwrap()
+        );
+    }
+
+    #[test]
+    fn build_time_library_remains_a_fallback_without_selected_sha256_source() {
+        let fixture = TemporaryDirectory::new();
+        let runtime_library = fixture.path().join("runtime");
+        let build_time_library = fixture.path().join("build-time");
+        fs::create_dir(&runtime_library).expect("create runtime library fixture");
+        add_sha256_source(&build_time_library);
+
+        let (library, source) = resolve_application_identity_hash_library(
+            std::slice::from_ref(&runtime_library),
+            &build_time_library,
+        )
+        .expect("resolve build-time SHA-256 fallback");
+
+        assert_eq!(library, fs::canonicalize(build_time_library).unwrap());
+        assert_eq!(
+            source,
+            fs::canonicalize(fixture.path().join("build-time/std/sha256.mncs")).unwrap()
+        );
+    }
+
+    #[test]
+    fn missing_sha256_source_reports_not_found() {
+        let fixture = TemporaryDirectory::new();
+        let runtime_library = fixture.path().join("runtime");
+        let build_time_library = fixture.path().join("build-time");
+        fs::create_dir_all(&runtime_library).expect("create runtime library fixture");
+        fs::create_dir_all(&build_time_library).expect("create build-time library fixture");
+
+        let error = resolve_application_identity_hash_library(
+            std::slice::from_ref(&runtime_library),
+            &build_time_library,
+        )
+        .expect_err("missing SHA-256 source is diagnosed");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("selected runtime or build-time"));
     }
 }
 
