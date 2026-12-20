@@ -21,6 +21,15 @@ present corrupt, stale, or artifact-identity-mismatched slot fails closed.
 descriptors from temporary working directories can share a stable cache with
 `--cache-dir PATH` or `MNCS_NATIVE_APPLICATION_CACHE_DIR=PATH`.
 
+Applications can request host effects only through explicit launcher grants.
+`--grant-read capability=path` copies one file into the call as a bounded
+snapshot and retains the existing 64-byte limit. `--grant-time capability`
+authorizes `clock_read()` for that capability; the effect observes the host
+wall clock in epoch milliseconds. Both grant forms are checked against the
+descriptor's `required_capabilities`, passed to each fresh call, and included
+in the admission key. Neither option grants general filesystem or clock
+access.
+
 `MNCS_NATIVE_CACHE_TRACE=1` reports hit/miss, key, artifact identity, and cache
 root on stderr. RAVEL, Actions native applications, Debug native applications,
 and the provider applications all use the same launcher and therefore the

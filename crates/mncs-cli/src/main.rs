@@ -635,6 +635,8 @@ struct NativeApplicationOptions {
     descriptor_path: Option<PathBuf>,
     application_arguments: Vec<String>,
     libraries: Vec<PathBuf>,
+    read_grants: Vec<(String, String)>,
+    time_grants: Vec<String>,
     process_grants: Vec<(String, String)>,
     structured_grants: Vec<String>,
     fs_grants: Vec<(String, String)>,
@@ -700,6 +702,30 @@ where
                 Ok(_) => return native_application_usage("--library requires a non-empty path"),
                 Err(code) => return code,
             },
+            "--grant-read" => {
+                let value = match next(&mut index, "--grant-read") {
+                    Ok(value) => value,
+                    Err(code) => return code,
+                };
+                match value.split_once('=') {
+                    Some((capability, path)) if !capability.is_empty() && !path.is_empty() => {
+                        options
+                            .read_grants
+                            .push((capability.to_owned(), path.to_owned()));
+                    }
+                    _ => return native_application_usage("--grant-read requires capability=path"),
+                }
+            }
+            "--grant-time" => {
+                let value = match next(&mut index, "--grant-time") {
+                    Ok(value) => value,
+                    Err(code) => return code,
+                };
+                if value.is_empty() || value.contains('=') {
+                    return native_application_usage("--grant-time requires a capability");
+                }
+                options.time_grants.push(value);
+            }
             "--grant-process" => {
                 let value = match next(&mut index, "--grant-process") {
                     Ok(value) => value,
@@ -816,7 +842,7 @@ where
 fn native_application_usage(message: &str) -> ExitCode {
     eprintln!("error: {message}");
     eprintln!(
-        "usage: mncs run-app DESCRIPTOR [--cache-dir PATH|--no-cache] [--library ROOT ...] [--admit-provider DESCRIPTOR --grant-provider capability=locator ...] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [--interface-identity ID] [-- APP_ARG ...]"
+        "usage: mncs run-app DESCRIPTOR [--cache-dir PATH|--no-cache] [--library ROOT ...] [--grant-read capability=path] [--grant-time capability] [--admit-provider DESCRIPTOR --grant-provider capability=locator ...] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [--interface-identity ID] [-- APP_ARG ...]"
     );
     ExitCode::from(2)
 }
@@ -1102,9 +1128,16 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
         Err(code) => return code,
     };
     let granted_capabilities = options
-        .process_grants
+        .read_grants
         .iter()
         .map(|(capability, _)| capability.as_str())
+        .chain(options.time_grants.iter().map(String::as_str))
+        .chain(
+            options
+                .process_grants
+                .iter()
+                .map(|(capability, _)| capability.as_str()),
+        )
         .chain(options.structured_grants.iter().map(String::as_str))
         .chain(
             options
@@ -1130,6 +1163,10 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    let host_read_grants = match load_host_grants(&options.read_grants) {
+        Ok(grants) => grants,
+        Err(code) => return code,
+    };
     let descriptor_dir = descriptor_path.parent().unwrap_or_else(|| Path::new("."));
     let source_path = descriptor_relative(descriptor_dir, &descriptor.source);
     let source_path_text = source_path.to_string_lossy().into_owned();
@@ -1230,6 +1267,20 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
     };
     let mut call_options = EmbedCallOptions::budgeted(options.step_budget);
     call_options.expected_interface_identity = expected_interface;
+    call_options
+        .grants
+        .extend(host_read_grants.into_iter().map(|grant| EmbedGrant {
+            capability: grant.capability,
+            locator: grant.locator,
+            bytes: grant.bytes,
+        }));
+    call_options
+        .grants
+        .extend(options.time_grants.iter().map(|capability| EmbedGrant {
+            capability: capability.clone(),
+            locator: "host-clock".to_owned(),
+            bytes: Vec::new(),
+        }));
     call_options.grants.extend(
         options
             .process_grants
@@ -1865,6 +1916,10 @@ fn native_call_grant_identity(options: &NativeCallOptions) -> String {
 }
 
 fn native_grant_identity(options: &NativeApplicationOptions) -> String {
+    let mut reads = options.read_grants.clone();
+    reads.sort();
+    let mut time = options.time_grants.clone();
+    time.sort();
     let mut process = options.process_grants.clone();
     process.sort();
     let mut structured = options.structured_grants.clone();
@@ -1885,7 +1940,9 @@ fn native_grant_identity(options: &NativeApplicationOptions) -> String {
         })
         .collect::<Vec<_>>();
     admitted.sort();
-    let material = (process, structured, filesystem, providers, admitted);
+    let material = (
+        reads, time, process, structured, filesystem, providers, admitted,
+    );
     let bytes = serde_json::to_vec(&material).unwrap_or_default();
     format!("sha256:{}", mncs_model::sha256_hex(&bytes))
 }
@@ -8119,7 +8176,7 @@ fn print_usage() {
     eprintln!("  mncs impact <program.mncs> --include-test-inventory --root <semantic-id>");
     eprintln!("  mncs test <program.mncs> [--library ROOT ...] [--filter SELECTOR ...] [--test-identity ID ... | --verification-plan FILE] [--step-budget N] [--result FILE] [--check-result FILE] [--artifacts DIR] [--format json|text]");
     eprintln!("  mncs call <program.mncs> --module MODULE --function FUNCTION --args FILE [--library ROOT ...] [--step-budget N] [--result FILE] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path]");
-    eprintln!("  mncs run-app DESCRIPTOR [--library ROOT ...] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [-- APP_ARG ...]");
+    eprintln!("  mncs run-app DESCRIPTOR [--library ROOT ...] [--grant-read capability=path] [--grant-time capability] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [-- APP_ARG ...]");
     eprintln!("  mncs run-app <program.mncs> --module MODULE --function FUNCTION --args FILE  (compatibility route)");
     eprintln!("  mncs process PROGRAM [--arg ARG ...] [--cwd DIR] [--env KEY=VALUE ...] [--stdin FILE] [--stdout-limit N] [--stderr-limit N] [--deadline-ms N] [--result FILE]");
     eprintln!("  mncs canonicalize <manifest.json>");
