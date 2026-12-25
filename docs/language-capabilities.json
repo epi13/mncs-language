@@ -1200,7 +1200,7 @@
     ]
   },
   "compiler_inventory_identity": "sha256:fef48bfba2b784166f578f70125e8c0b3ca8fc654e4f1733f0e53b4103932f04",
-  "content_identity": "sha256:0f8711fb39044765f4a4520c75ed1447b3beb7cf725c293f6961ccfa308dd142",
+  "content_identity": "sha256:be7d9d665b8a7dd70c317a6885e0b5365e37c60cd9bc03448f5cb4d155272cf1",
   "current_profile": "0.19",
   "examples": [
     {
@@ -8543,7 +8543,7 @@
       "capabilities": [
         "process_capability"
       ],
-      "compiler_source_identity": "mncs:source:artifact:57a99ac32ec985c4c086c706f9f9d5ea5c8eca618f90086f7792bf339d35715f",
+      "compiler_source_identity": "mncs:source:artifact:a686902bc97349b3fd8cbe67889b020880c610bc1425ed292ac468b649562368",
       "effects": [
         {
           "capability": "process_capability",
@@ -8587,11 +8587,11 @@
         "start"
       ],
       "imports": [],
-      "inventory_identity": "sha256:dc910c8a1db4c828bd1d4c37d58d83ec0af8bab60e78579aa400353e32d90646",
+      "inventory_identity": "sha256:42f213fee16c11c02e36dbc109bc9244845b5398a0cd074f854644244888250b",
       "module": "mncs.std.process.v1",
       "path": "library/std/process.mncs",
       "profile": "0.19",
-      "source_identity": "sha256:32ba7dbdfd6dafc31308f1ece980642722c797c91cb301e0e77c1b004e023f7a",
+      "source_identity": "sha256:6043a3aa2be1c664fa7004cc68f1d28874df261cc4834c47b89d99dbba35b4f4",
       "symbols": [
         {
           "identity": "mncs:0.2:finite-type:mncs.std.process.v1::ProcessStatus",
@@ -8639,7 +8639,7 @@
           "name": "ProcessObservation"
         },
         {
-          "identity": "mncs:0.2:record-type:mncs.std.process.v1::ProcessRequest::argv%3A%5B%5Bbyte%3B%20up_to%201024%5D%3B%20up_to%20256%5D%3Bargv_count%3Au64%3Bcurrent_dir%3A%5Bbyte%3B%20up_to%201024%5D%3Bdeadline_ms%3Au64%3Benvironment%3A%5BEnvironmentEntry%3B%20up_to%20256%5D%3Benvironment_count%3Au64%3Bprogram%3A%5Bbyte%3B%20up_to%201024%5D%3Bresources%3AProcessResourceEnvelope%3Bstderr_limit%3Au64%3Bstdin%3A%5Bbyte%3B%20up_to%204096%5D%3Bstdout_limit%3Au64%3B",
+          "identity": "mncs:0.2:record-type:mncs.std.process.v1::ProcessRequest::argv%3A%5B%5Bbyte%3B%20up_to%201024%5D%3B%20up_to%20256%5D%3Bargv_count%3Au64%3Bcurrent_dir%3A%5Bbyte%3B%20up_to%201024%5D%3Bdeadline_ms%3Au64%3Benvironment%3A%5BEnvironmentEntry%3B%20up_to%20256%5D%3Benvironment_count%3Au64%3Bprogram%3A%5Bbyte%3B%20up_to%201024%5D%3Bresources%3AProcessResourceEnvelope%3Bstderr_limit%3Au64%3Bstdin%3A%5Bbyte%3B%20up_to%204096%5D%3Bstdin_chunk_count%3Au64%3Bstdin_chunks%3A%5B%5Bbyte%3B%20up_to%204096%5D%3B%20up_to%20256%5D%3Bstdout_limit%3Au64%3B",
           "kind": "record_type",
           "name": "ProcessRequest"
         },
@@ -10518,7 +10518,7 @@
     {
       "kind": "library_module",
       "path": "library/std/process.mncs",
-      "source_identity": "sha256:32ba7dbdfd6dafc31308f1ece980642722c797c91cb301e0e77c1b004e023f7a"
+      "source_identity": "sha256:6043a3aa2be1c664fa7004cc68f1d28874df261cc4834c47b89d99dbba35b4f4"
     },
     {
       "kind": "library_module",
