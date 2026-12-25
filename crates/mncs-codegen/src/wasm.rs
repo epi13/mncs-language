@@ -698,6 +698,8 @@ fn execute_raw(
     let mut stack = Vec::new();
     let mut labels = Vec::new();
     let mut ip = 0usize;
+    static WASM_TRACE_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let trace_enabled = *WASM_TRACE_ENABLED.get_or_init(|| std::env::var_os("MNCS_WASM_TRACE").is_some());
     while ip < function.body.len() {
         *steps = steps.saturating_add(1);
         if *steps > opcode_budget {
@@ -706,7 +708,7 @@ fn execute_raw(
                 "backend execution step budget exhausted",
             ));
         }
-        if std::env::var_os("MNCS_WASM_TRACE").is_some() {
+        if trace_enabled {
             eprintln!(
                 "wasm-trace {} {} {:?}",
                 function.name, ip, function.body[ip]
