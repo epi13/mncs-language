@@ -607,7 +607,7 @@ impl Session {
         value: &serde_json::Value,
     ) -> Result<ExecutionValue, EmbedError> {
         let artifact = self.verify_composite_reference(reference)?;
-        mncs_codegen::project_structured_value_for_artifact(
+        mncs_codegen::project_structured_value_for_admitted_artifact(
             artifact,
             &reference.type_identity,
             value,
@@ -623,8 +623,12 @@ impl Session {
         value: &HostExecutionValue,
     ) -> Result<ExecutionValue, EmbedError> {
         let artifact = self.verify_composite_reference(reference)?;
-        mncs_codegen::project_host_value_for_artifact(artifact, &reference.type_identity, value)
-            .map_err(|error| EmbedError::new("bad_structured_projection", error))
+        mncs_codegen::project_host_value_for_admitted_artifact(
+            artifact,
+            &reference.type_identity,
+            value,
+        )
+        .map_err(|error| EmbedError::new("bad_structured_projection", error))
     }
 
     /// Publish a typed nominal value as deterministic structured JSON using
@@ -635,7 +639,7 @@ impl Session {
         value: &ExecutionValue,
     ) -> Result<serde_json::Value, EmbedError> {
         let artifact = self.verify_composite_reference(reference)?;
-        mncs_codegen::serialize_composite_value_for_artifact(
+        mncs_codegen::serialize_composite_value_for_admitted_artifact(
             artifact,
             &reference.type_identity,
             value,
