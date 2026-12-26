@@ -186,6 +186,11 @@ Missing and non-string values fail. For example, the rule
 `{"rows.*.text":{"text_pages":true}}` projects the text field of each row.
 The same page and structured document limits apply.
 
+Use `{"text_prefix":512}` to retain the longest complete UTF-8 prefix
+within a byte limit from 1 through 4096. The field must be a string.
+A leading scalar wider than the limit yields an empty string. Use this
+only when the consumer explicitly accepts a truncated value.
+
 Use `{"text_chunks":1024}` to include UTF-8 byte counts with each chunk.
 The width must be an integer from 4 through 4096. For example, projecting
 `"é"` produces `{"chunks":[{"bytes":"é","length":2}],"byte_length":2}`.

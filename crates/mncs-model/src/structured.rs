@@ -157,10 +157,18 @@ fn utf8_pages(text: &str) -> Result<JsonValue, StructuredFail> {
     split_text(text, 4096, false)
 }
 
-fn chunk_width(rule: &JsonValue) -> Option<usize> {
+fn text_width(rule: &JsonValue, name: &str, minimum: u64) -> Option<usize> {
     let fields = rule.as_object()?;
-    let width = fields.get("text_chunks")?.as_u64()?;
-    (fields.len() == 1 && (4..=4096).contains(&width)).then_some(width as usize)
+    let width = fields.get(name)?.as_u64()?;
+    (fields.len() == 1 && (minimum..=4096).contains(&width)).then_some(width as usize)
+}
+
+fn prefix_end(text: &str, width: usize) -> usize {
+    let mut end = text.len().min(width);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
 }
 
 fn split_text(mut rest: &str, width: usize, measured: bool) -> Result<JsonValue, StructuredFail> {
@@ -172,10 +180,7 @@ fn split_text(mut rest: &str, width: usize, measured: bool) -> Result<JsonValue,
                 "JSON projection exceeds page limit",
             ));
         }
-        let mut end = rest.len().min(width);
-        while !rest.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = prefix_end(rest, width);
         pages.push(if measured {
             serde_json::json!({"bytes": &rest[..end], "length": end})
         } else {
@@ -226,7 +231,14 @@ fn project_at(
             if let Some(original) = fields.remove(source) {
                 fields.insert(key.to_owned(), original);
             }
-        } else if let Some(width) = chunk_width(rule) {
+        } else if let Some(width) = text_width(rule, "text_prefix", 1) {
+            let Some(JsonValue::String(text)) = fields.get_mut(key) else {
+                return Err(StructuredFail::invalid(
+                    "text_prefix requires a present string",
+                ));
+            };
+            text.truncate(prefix_end(text, width));
+        } else if let Some(width) = text_width(rule, "text_chunks", 4) {
             let text = fields
                 .get(key)
                 .and_then(JsonValue::as_str)
@@ -288,7 +300,8 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
                 || rule.is_number()
                 || rule.is_boolean()
                 || rule.as_object().is_some_and(Map::is_empty)
-                || chunk_width(&rule).is_some()
+                || text_width(&rule, "text_chunks", 4).is_some()
+                || text_width(&rule, "text_prefix", 1).is_some()
                 || projection_flag(&rule, "text_pages")
                 || projection_flag(&rule, "json_pages")
                 || projection_flag(&rule, "nullable_json_pages")
@@ -2265,6 +2278,33 @@ mod tests {
             r#"{"schema_version":{"scalar":true}}"#,
         ] {
             assert!(apply_projection(&mut values, policy.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn text_prefix_retains_only_complete_utf8_scalars() {
+        let policy = br#"{"rows.*.code":{"text_prefix":3}}"#;
+        let mut doc = serde_json::json!({"rows":[
+            {"code":"aéz"},{"code":"abé"},{"code":"🦆"},{"code":""},{"code":"x"}
+        ]});
+        apply_projection(&mut doc, policy).unwrap();
+        assert_eq!(
+            doc["rows"],
+            serde_json::json!([
+                {"code":"aé"},{"code":"ab"},{"code":""},{"code":""},{"code":"x"}
+            ])
+        );
+        for rule in [
+            r#"{"code":{"text_prefix":0}}"#,
+            r#"{"code":{"text_prefix":4097}}"#,
+            r#"{"code":{"text_prefix":true}}"#,
+            r#"{"code":{"text_prefix":1,"extra":1}}"#,
+        ] {
+            let mut doc = serde_json::json!({"code":"abc"});
+            assert!(apply_projection(&mut doc, rule.as_bytes()).is_err());
+        }
+        for mut doc in [serde_json::json!({}), serde_json::json!({"code":null})] {
+            assert!(apply_projection(&mut doc, br#"{"code":{"text_prefix":1}}"#).is_err());
         }
     }
 
