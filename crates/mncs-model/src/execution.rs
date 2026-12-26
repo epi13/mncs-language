@@ -6757,6 +6757,32 @@ fn execute_operation(
                 result.effects.extend(invocation.effects);
                 return None;
             }
+            if operation_id == "structured_decode" {
+                let Some(output) = operation.results.first() else {
+                    result.fail(
+                        ExecutionStatus::InvalidRequest,
+                        Some(identity.clone()),
+                        "missing structured_decode result".to_owned(),
+                    );
+                    return Some(result.clone());
+                };
+                let pages = operation.operands.first().and_then(|id| values.get(id));
+                let pointer = structured_view_operand(operation, &values, 1, 1024, "JSON pointer");
+                match crate::structured::decode_pages(program, &output.ty, pages, pointer) {
+                    Ok(value) => {
+                        values.insert(output.id.clone(), value);
+                        return None;
+                    }
+                    Err(reason) => {
+                        result.fail(
+                            ExecutionStatus::InvalidRequest,
+                            Some(identity.clone()),
+                            reason,
+                        );
+                        return Some(result.clone());
+                    }
+                }
+            }
             if matches!(
                 operation_id.as_str(),
                 "structured_read" | "structured_read_identity"

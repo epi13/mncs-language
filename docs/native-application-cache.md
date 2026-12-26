@@ -109,3 +109,29 @@ The runtime still enforces structured artifact bounds and schema checks.
 Grant only trusted entries and applications the ability to write outputs.
 The embedded receipt binds source inputs, target, build profile and compiler
 configuration. This separates debug and release artifacts in a shared cache.
+
+## Typed process receipts
+
+Profile 0.19 supports `structured_decode(pages, pointer)` for JSON in
+memory. Declare the `structured_read` effect and its structured grant.
+The decoder never resolves a file path. Check the process exit status,
+timeout and truncation flags before interpreting either stream.
+
+```mncs
+// Read the unsigned value at /count from the complete stdout stream.
+let count: u64 = structured_decode(capture.stdout, [47,99,111,117,110,116]);
+```
+
+The input admits up to 1024 pages of 4096 bytes each. The decoder parses
+one complete document and applies structured depth, node, string and
+collection limits before resolving a UTF-8 JSON Pointer of up to 1024
+bytes. An empty pointer selects the root. The expected type controls
+the projection. Declared fields are required and extra fields are ignored.
+A missing pointer, malformed input or incompatible type fails the call.
+Use identity-safe artifact ingress when canonical identity is required.
+
+In profile 0.19, `record` can name a field in a receipt. A typed argument
+can also determine a generic sequence capacity for a sibling sequence
+literal. The compiler checks its length and element type against the
+inferred signature. Literal-only calls still require explicit parameters
+when no other argument establishes the capacity.

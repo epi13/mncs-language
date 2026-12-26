@@ -365,6 +365,13 @@ fn compiler_operations() -> Vec<CompilerOperation> {
             "0.18",
         ),
         (
+            "structured_decode",
+            2,
+            "structured_read",
+            "structured_artifact_grant",
+            "0.19",
+        ),
+        (
             "structured_read_identity",
             3,
             "structured_read",

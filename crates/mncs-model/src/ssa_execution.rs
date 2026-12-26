@@ -3820,6 +3820,38 @@ fn execute_instruction(
                 result.effects.extend(invocation.effects);
                 return false;
             }
+            if operation == "structured_decode" {
+                let Some(output) = instruction.outputs.first() else {
+                    result.fail(
+                        ExecutionStatus::InvalidRequest,
+                        instruction_identity(instruction),
+                        "missing structured_decode result".to_owned(),
+                    );
+                    return true;
+                };
+                let pages = instruction.inputs.first().and_then(|id| values.get(id));
+                let pointer = crate::execution::structured_view_operand_ssa(
+                    &instruction.inputs,
+                    values,
+                    1,
+                    1024,
+                    "JSON pointer",
+                );
+                match crate::structured::decode_pages(program, &output.ty, pages, pointer) {
+                    Ok(value) => {
+                        values.insert_ref(&output.identity, value);
+                        return false;
+                    }
+                    Err(reason) => {
+                        result.fail(
+                            ExecutionStatus::InvalidRequest,
+                            instruction_identity(instruction),
+                            reason,
+                        );
+                        return true;
+                    }
+                }
+            }
             if matches!(
                 operation.as_str(),
                 "structured_read" | "structured_read_identity"

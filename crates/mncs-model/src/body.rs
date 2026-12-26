@@ -1119,7 +1119,7 @@ pub fn host_call_effect_kind(operation: &str) -> &'static str {
         "structured_digest" => "structured_digest",
         "process_run" => "process_run",
         "process_start" | "process_observe" | "process_cancel" | "process_reap" => "process_run",
-        "structured_read" => "structured_read",
+        "structured_read" | "structured_decode" => "structured_read",
         "structured_read_identity" => "structured_read",
         "provider_call" => "provider_call",
         "structured_write" => "structured_write",
@@ -1148,7 +1148,8 @@ pub fn host_call_arity(operation: &str) -> Option<usize> {
         | "process_observe" | "process_cancel" | "process_reap" | "blob_append"
         | "fs_entry_name_at" | "fs_entry_kind_at" | "fs_entry_size_at" | "fs_entry_mtime_at"
         | "fs_mkdir" | "fs_delete_at" | "fs_sync_at" => Some(1),
-        "fs_create_file" | "fs_append_bytes_at" | "fs_rename_at" | "structured_read" => Some(2),
+        "fs_create_file" | "fs_append_bytes_at" | "fs_rename_at" | "structured_read"
+        | "structured_decode" => Some(2),
         "structured_read_identity" => Some(3),
         "provider_call" => Some(2),
         "structured_write" => Some(3),

@@ -733,6 +733,12 @@ pub enum AstExpr {
         argument: Box<AstExpr>,
         span: SourceSpan,
     },
+    /// Decode an in-memory JSON projection from bounded byte pages.
+    StructuredDecode {
+        pages: Box<AstExpr>,
+        pointer: Box<AstExpr>,
+        span: SourceSpan,
+    },
     /// Generic type-directed bounded artifact ingress
     /// `structured_read(path, schema)` (Profile 0.18). The expected result
     /// type supplies the nominal decoder contract; path and schema carry
@@ -975,6 +981,7 @@ impl AstExpr {
             | Self::StructuredDigest { span, .. }
             | Self::ProcessRun { span, .. }
             | Self::ProcessLifecycle { span, .. }
+            | Self::StructuredDecode { span, .. }
             | Self::StructuredRead { span, .. }
             | Self::StructuredReadIdentity { span, .. }
             | Self::ProviderCall { span, .. }
@@ -3629,6 +3636,24 @@ impl<'a> Parser<'a> {
                 );
                 None
             }
+            ("structured_decode", 2)
+                if profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19) =>
+            {
+                let mut iter = arguments.into_iter();
+                Some(AstExpr::StructuredDecode {
+                    pages: Box::new(iter.next()?),
+                    pointer: Box::new(iter.next()?),
+                    span,
+                })
+            }
+            ("structured_decode", _) => {
+                self.error(
+                    "MNP218",
+                    "structured_decode requires profile 0.19, byte pages and a JSON pointer",
+                    vec![TokenKind::RightParen],
+                );
+                None
+            }
             ("structured_read", 2) => {
                 if !profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_18) {
                     self.error(
@@ -5064,12 +5089,13 @@ impl<'a> Parser<'a> {
     /// step can appear, and the trailing `:`/`,`/`}` delimiter keeps the
     /// parse unambiguous. Mirrors the `capability` handling in
     /// `value_name` and the `mncs`-segment handling in `name_segment`.
+    /// Profile 0.19 also admits `record` as a field in external receipts.
     fn field_name(&mut self, code: &str, message: &str) -> Option<SpannedText> {
         match self.current_kind() {
             Some(TokenKind::Identifier | TokenKind::TestKeyword) => {
                 self.identifier_like(code, message)
             }
-            Some(TokenKind::NextKeyword) if self.admits_contextual_next() => {
+            Some(TokenKind::NextKeyword | TokenKind::RecordKeyword) if self.is_field_name() => {
                 let index = self.significant[self.cursor];
                 self.cursor += 1;
                 let token = &self.tokens[index];
@@ -5092,6 +5118,8 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Identifier | TokenKind::TestKeyword)
         ) || (self.admits_contextual_next()
             && matches!(self.current_kind(), Some(TokenKind::NextKeyword)))
+            || (profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19)
+                && matches!(self.current_kind(), Some(TokenKind::RecordKeyword)))
     }
 
     /// Consume a name token that is normally an identifier but is reserved as
@@ -5538,6 +5566,7 @@ fn is_profile08_intrinsic(name: &str) -> bool {
             | "process_observe"
             | "process_cancel"
             | "process_reap"
+            | "structured_decode"
             | "structured_read"
             | "structured_read_identity"
             | "provider_call"
@@ -6124,6 +6153,20 @@ mod tests {
             .diagnostics
             .iter()
             .any(|diagnostic| diagnostic.code == "MNP220"));
+    }
+
+    #[test]
+    fn record_field_and_page_decode_are_profile_019_features() {
+        for body in [
+            "record R { record: u64 } fn get(x: R) -> (y: u64) { return x.record; }",
+            "fn read(xs: [[byte; up_to 64]; up_to 4]) -> (y: u64) { return structured_decode(xs, []); }",
+        ] {
+            for profile in ["0.18", "0.19"] {
+                let source = format!("mncs {profile}; module example.capture; {body}");
+                let parsed = parse(&SourceEnvelope::inline(SourceArtifactKind::Program, "capture", &source));
+                assert_eq!(parsed.is_valid(), profile == "0.19", "{:#?}", parsed.diagnostics);
+            }
+        }
     }
 
     #[test]

@@ -409,6 +409,43 @@ fn resolve_artifact_path(
     })
 }
 
+/// Typed in-memory projection. No artifact lookup or schema inference.
+pub(crate) fn decode_pages(
+    program: &Program,
+    expected: &BodyType,
+    pages: Option<&ExecutionValue>,
+    pointer: Result<Vec<u8>, String>,
+) -> Result<ExecutionValue, String> {
+    let Some(ExecutionValue::Sequence { values }) = pages else {
+        return Err("structured_decode requires byte pages".into());
+    };
+    if values.len() > 1024 {
+        return Err("structured_decode exceeds page count".into());
+    }
+    let mut bytes = Vec::new();
+    for page in values.iter() {
+        let ExecutionValue::Sequence { values: items } = page else {
+            return Err("structured_decode requires a byte page".into());
+        };
+        if items.len() > 4096 {
+            return Err("structured_decode exceeds page size".into());
+        }
+        for item in items.iter() {
+            let ExecutionValue::Byte { value } = item else {
+                return Err("structured_decode requires bytes".into());
+            };
+            bytes.push(u8::try_from(*value).map_err(|_| "invalid byte")?);
+        }
+    }
+    let pointer = String::from_utf8(pointer?).map_err(|_| "invalid UTF-8 JSON pointer")?;
+    let json: JsonValue =
+        serde_json::from_slice(&bytes).map_err(|err| format!("invalid captured JSON: {err}"))?;
+    enforce_json_bounds(&json).map_err(|err| format!("{err:?}"))?;
+    let value = json.pointer(&pointer).ok_or("unresolved JSON pointer")?;
+    decode_typed_value(program, expected, value, 0, true, None)
+        .map_err(|err| format!("invalid JSON projection: {err:?}"))
+}
+
 fn decode_document(
     program: &Program,
     expected: &BodyType,
@@ -1393,6 +1430,39 @@ fn is_symlink_refusal(_error: &std::io::Error) -> bool {
 mod tests {
     use super::*;
     use crate::{record_type_id, IntegerType, RecordField, RecordType};
+
+    #[test]
+    fn decode_pages_projects_across_chunks_and_refuses_bad_inputs() {
+        let (program, ty) = program();
+        let BodyType::Record { identity, .. } = &ty else {
+            unreachable!()
+        };
+        let decode = |bytes: &[u8], pointer: &[u8]| {
+            let pages = ExecutionValue::Sequence {
+                values: bytes
+                    .chunks(7)
+                    .map(|chunk| ExecutionValue::Sequence {
+                        values: chunk
+                            .iter()
+                            .map(|byte| ExecutionValue::Byte {
+                                value: i128::from(*byte),
+                            })
+                            .collect::<Vec<_>>()
+                            .into(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            };
+            decode_pages(&program, &ty, Some(&pages), Ok(pointer.to_vec()))
+        };
+        let doc = br#"{"a/b":[{"count":7,"name":"native","extra":true}]}"#;
+        assert_eq!(decode(doc, b"/a~1b/0").unwrap(), value(identity.clone()));
+        assert!(decode(doc, b"/a~1b/1").is_err());
+        assert!(decode(doc, &[255]).is_err());
+        assert!(decode(&doc[..doc.len() - 1], b"/a~1b/0").is_err());
+        assert!(decode(br#"{"count":-1,"name":"native"}"#, b"").is_err());
+        assert!(decode(br#"{"count":7}"#, b"").is_err());
+    }
 
     fn program() -> (Program, BodyType) {
         let identity = record_type_id(

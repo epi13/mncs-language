@@ -5251,7 +5251,12 @@ fn calls_in_expr(expr: &AstExpr, calls: &mut BTreeSet<String>) {
         AstExpr::StructuredDigest { value, .. } => calls_in_expr(value, calls),
         AstExpr::ProcessRun { request, .. } => calls_in_expr(request, calls),
         AstExpr::ProcessLifecycle { argument, .. } => calls_in_expr(argument, calls),
-        AstExpr::StructuredRead { path, schema, .. } => {
+        AstExpr::StructuredDecode {
+            pages: path,
+            pointer: schema,
+            ..
+        }
+        | AstExpr::StructuredRead { path, schema, .. } => {
             calls_in_expr(path, calls);
             calls_in_expr(schema, calls);
         }
@@ -8080,6 +8085,74 @@ impl<'a> BodyBuilder<'a> {
         Some(ResolvedBinding::plain(id, result_ty))
     }
 
+    fn elaborate_structured_decode(
+        &mut self,
+        pages: &AstExpr,
+        pointer: &AstExpr,
+        span: SourceSpan,
+        expected: Option<&BodyType>,
+        env: &mut BindingEnv,
+        diagnostics: &mut Vec<SourceDiagnostic>,
+    ) -> Option<ResolvedBinding> {
+        let Some(result_ty) = expected.cloned() else {
+            diagnostics.push(elaboration_diagnostic(
+                "MNE287",
+                "structured_decode requires an expected concrete result type",
+                span,
+            ));
+            return None;
+        };
+        if result_ty.has_unresolved_named() || result_ty.contains_generic_parameter() {
+            diagnostics.push(elaboration_diagnostic(
+                "MNE287",
+                "structured_decode requires a resolved nominal or bounded concrete result type",
+                span,
+            ));
+            return None;
+        }
+        let capability =
+            self.check_host_authority("structured_read", "MNE288", "MNE289", span, diagnostics)?;
+        let pages_binding = self.elaborate_expr(pages, None, env, diagnostics)?;
+        let valid = matches!(&pages_binding.ty, BodyType::Sequence { element, bound }
+            if bound.ceiling() <= 1024 && matches!(element.as_ref(), BodyType::Sequence { element, bound }
+                if bound.ceiling() <= 4096 && **element == BodyType::Byte));
+        if !valid {
+            diagnostics.push(elaboration_diagnostic(
+                "MNE290",
+                "structured_decode requires up to 1024 pages of at most 4096 bytes",
+                pages.span(),
+            ));
+            return None;
+        }
+        let pointer_binding = self.elaborate_structured_view(
+            pointer,
+            "structured_decode pointer",
+            1024,
+            "MNE291",
+            env,
+            diagnostics,
+        )?;
+        let id = self.new_value("structured_decode");
+        self.push_operation(BodyOperation {
+            id: id.clone(),
+            kind: BodyOperationKind::HostCall {
+                capability,
+                operation: "structured_decode".to_owned(),
+            },
+            operands: vec![pages_binding.id, pointer_binding.id],
+            results: vec![BodyValue {
+                id: id.clone(),
+                ty: result_ty.clone(),
+            }],
+            contracts: Vec::new(),
+            assumptions: Vec::new(),
+            machine_intent: None,
+            lowering: None,
+            portability: None,
+        });
+        Some(ResolvedBinding::plain(id, result_ty))
+    }
+
     /// Elaborate identity-safe contract ingress. The generic codec remains
     /// permissive for projection reads; this operation is the explicit
     /// canonical boundary and therefore carries the owner-declared bounded
@@ -10734,6 +10807,13 @@ impl<'a> BodyBuilder<'a> {
                 env,
                 diagnostics,
             ),
+            AstExpr::StructuredDecode {
+                pages,
+                pointer,
+                span,
+            } => {
+                self.elaborate_structured_decode(pages, pointer, *span, expected, env, diagnostics)
+            }
             AstExpr::StructuredRead { path, schema, span } => {
                 self.elaborate_structured_read(path, schema, *span, expected, env, diagnostics)
             }
@@ -12403,19 +12483,26 @@ impl<'a> BodyBuilder<'a> {
         let ops_len = self.blocks[self.current].operations.len();
         let resolutions_len = self.resolutions.len();
         let diagnostics_len = diagnostics.len();
-        let mut actuals = Vec::new();
-        for source_argument in arguments {
+        let mut nats: BTreeMap<String, Vec<InferredNat>> = BTreeMap::new();
+        let mut types: BTreeMap<String, Vec<InferredTy>> = BTreeMap::new();
+        for (declared, source_argument) in signature.inputs.iter().zip(arguments) {
+            // A literal needs the solved element type and capacity. Let
+            // typed arguments constrain them, then check the literal in
+            // the ordinary argument pass, regardless of argument order.
+            if self.profile_at_least(mncs_syntax::SOURCE_PROFILE_VERSION_0_19)
+                && matches!(
+                    source_argument,
+                    AstExpr::SequenceLiteral { .. } | AstExpr::SequenceRepeat { .. }
+                )
+            {
+                continue;
+            }
             let Some(binding) = self.elaborate_expr(source_argument, None, env, diagnostics) else {
                 self.blocks[self.current].operations.truncate(ops_len);
                 self.resolutions.truncate(resolutions_len);
                 return Err(ArgError);
             };
-            actuals.push(binding.ty);
-        }
-        let mut nats: BTreeMap<String, Vec<InferredNat>> = BTreeMap::new();
-        let mut types: BTreeMap<String, Vec<InferredTy>> = BTreeMap::new();
-        for (declared, actual) in signature.inputs.iter().zip(&actuals) {
-            collect_inference_constraints(declared, actual, &mut nats, &mut types);
+            collect_inference_constraints(declared, &binding.ty, &mut nats, &mut types);
         }
         let mut args_out = Vec::new();
         let mut missing = Vec::new();

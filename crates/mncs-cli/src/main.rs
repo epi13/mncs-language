@@ -716,6 +716,17 @@ fn run_structured_command(args: impl IntoIterator<Item = String>) -> ExitCode {
             eprintln!("error: artifact paths must be relative without '..': {path}");
             return ExitCode::from(2);
         }
+        // Check every existing component before the application starts.
+        // The runtime checks paths again when opening the artifacts.
+        for component in Path::new(path)
+            .ancestors()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            if fs::symlink_metadata(component).is_ok_and(|m| m.file_type().is_symlink()) {
+                eprintln!("error: symbolic link in artifact path: {path}");
+                return ExitCode::from(3);
+            }
+        }
     }
     if let Some(limit) = spec.request_byte_limit {
         if !fs::symlink_metadata(&paths[0]).is_ok_and(|file| file.is_file() && file.len() <= limit)

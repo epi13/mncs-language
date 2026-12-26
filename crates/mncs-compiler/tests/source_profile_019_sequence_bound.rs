@@ -36,3 +36,32 @@ fn profile_019_admits_4096_and_profile_018_keeps_its_1024_limit() {
         rejected.diagnostics
     );
 }
+
+#[test]
+fn generic_call_uses_typed_sibling_to_check_sequence_literals() {
+    for (arguments, admitted) in [
+        ("xs, [1, 2]", true),
+        ("[1, 2], xs", true),
+        ("xs, [1; 4]", true),
+        ("xs, [1; 5]", false),
+        ("xs, [256]", false),
+        ("[1], [2]", false),
+    ] {
+        let source = format!(
+            "mncs 0.19;\nmodule example.infer;\n\
+             fn pair<N: Nat>(a: [byte; up_to N], b: [byte; up_to N]) -> (r: bool) {{ return a.len == b.len; }}\n\
+             fn check(xs: [byte; up_to 4]) -> (r: bool) {{ return pair({arguments}); }}\n"
+        );
+        let result = ReferenceCompiler::default().front_end(SourceEnvelope::inline(
+            SourceArtifactKind::Program,
+            "inferred-view",
+            source,
+        ));
+        assert_eq!(
+            result.is_valid(),
+            admitted,
+            "{arguments}: {:?}",
+            result.diagnostics
+        );
+    }
+}
