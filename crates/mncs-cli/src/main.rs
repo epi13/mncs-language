@@ -1,3 +1,4 @@
+mod digest_grants;
 mod issuance;
 
 use std::{
@@ -638,6 +639,7 @@ struct NativeApplicationOptions {
     libraries: Vec<PathBuf>,
     read_grants: Vec<(String, String)>,
     page_grants: Vec<(String, String)>,
+    digest_grants: Vec<(String, String)>,
     time_grants: Vec<String>,
     process_grants: Vec<(String, String)>,
     structured_grants: Vec<String>,
@@ -807,14 +809,16 @@ where
                 Ok(_) => return native_application_usage("--library requires a non-empty path"),
                 Err(code) => return code,
             },
-            "--grant-read" | "--grant-read-page" => {
+            "--grant-read" | "--grant-read-page" | "--grant-sha256" => {
                 let value = match next(&mut index, argument) {
                     Ok(value) => value,
                     Err(code) => return code,
                 };
                 match value.split_once('=') {
                     Some((capability, path)) if !capability.is_empty() && !path.is_empty() => {
-                        let grants = if argument == "--grant-read-page" {
+                        let grants = if argument == "--grant-sha256" {
+                            &mut options.digest_grants
+                        } else if argument == "--grant-read-page" {
                             &mut options.page_grants
                         } else {
                             &mut options.read_grants
@@ -950,7 +954,7 @@ where
 fn native_application_usage(message: &str) -> ExitCode {
     eprintln!("error: {message}");
     eprintln!(
-        "usage: mncs run-app DESCRIPTOR [--cache-dir PATH|--no-cache] [--library ROOT ...] [--grant-read capability=path] [--grant-read-page capability=path] [--grant-time capability] [--admit-provider DESCRIPTOR --grant-provider capability=locator ...] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [--interface-identity ID] [-- APP_ARG ...]"
+        "usage: mncs run-app DESCRIPTOR [--cache-dir PATH|--no-cache] [--library ROOT ...] [--grant-read capability=path] [--grant-read-page capability=path] [--grant-sha256 capability=path|-] [--grant-time capability] [--admit-provider DESCRIPTOR --grant-provider capability=locator ...] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [--interface-identity ID] [-- APP_ARG ...]"
     );
     ExitCode::from(2)
 }
@@ -1239,6 +1243,7 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
         .read_grants
         .iter()
         .chain(&options.page_grants)
+        .chain(&options.digest_grants)
         .map(|(capability, _)| capability.as_str())
         .chain(options.time_grants.iter().map(String::as_str))
         .chain(
@@ -1279,6 +1284,15 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
     match load_bounded_grants(&options.page_grants, mncs_model::HOST_READ_PAGE_BYTES) {
         Ok(pages) => host_read_grants.extend(pages),
         Err(code) => return code,
+    }
+    if !options.digest_grants.is_empty() {
+        match digest_grants::load(options, &mut io::stdin().lock()) {
+            Ok(grants) => host_read_grants.extend(grants),
+            Err(error) => {
+                eprintln!("error: SHA-256 grant refused: {error}");
+                return ExitCode::from(2);
+            }
+        }
     }
     let descriptor_dir = descriptor_path.parent().unwrap_or_else(|| Path::new("."));
     let source_path = descriptor_relative(descriptor_dir, &descriptor.source);
@@ -2088,7 +2102,11 @@ fn native_grant_identity(options: &NativeApplicationOptions) -> String {
     let material = (
         reads, time, process, structured, filesystem, providers, admitted,
     );
-    let bytes = if pages.is_empty() {
+    let bytes = if !options.digest_grants.is_empty() {
+        // Grant order determines the order of digest slots. Recompute their
+        // bytes for every invocation, including a compiled-artifact cache hit.
+        serde_json::to_vec(&(material, pages, &options.digest_grants))
+    } else if pages.is_empty() {
         serde_json::to_vec(&material)
     } else {
         serde_json::to_vec(&(material, pages))

@@ -184,3 +184,16 @@ subtrees. This accommodates compiler responses with embedded VM artifacts.
 Typed file reads and `structured_encode` retain the 32,768-value limit.
 Both paths retain the 4 MiB, depth 64, 8192-item collection and 1 MiB
 string limits. A published document can exceed the typed file read limit.
+
+### Digest-only inputs
+
+Repeat `--grant-sha256 name=path` to supply the raw 32-byte SHA-256 of
+each regular file. Use `name=-` once for binary stdin, which is consumed
+before the application context is built. The application declares
+`effect host_read authorized_by name` and reads a byte page with
+`let hashes: [byte; up_to 4096] = host_read();`. Each capability receives
+the concatenated digests in argument order, including repeated paths.
+No file contents are included in the grant. Use separate names for
+other grant kinds. A call accepts up to 128 inputs of at most 1 GiB each.
+Missing files and overflow fail before execution. The launcher streams
+each input again on every invocation, including cache hits.

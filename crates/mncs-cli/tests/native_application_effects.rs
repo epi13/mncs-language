@@ -251,3 +251,33 @@ fn page_reads_require_an_explicit_view_and_refuse_overflow() {
     );
     assert!(!run_application(&legacy, &args).status.success());
 }
+
+#[test]
+fn digest_grant_refreshes_content_and_refuses_missing_files() {
+    use sha2::{Digest, Sha256};
+    let tmp = TemporaryDirectory::new();
+    let path = tmp.path().join("source");
+    let args = [
+        "--grant-sha256".to_owned(),
+        format!("note_reader={}", path.display()),
+    ];
+    let descriptor = application_descriptor(
+        tmp.path(),
+        "test.native_application_host_read",
+        "test.native_application_host_read",
+        host_read_application(),
+        &["note_reader"],
+    );
+    assert_eq!(run_application(&descriptor, &args).status.code(), Some(2));
+    for size in [0, 65_537, 2_097_153] {
+        let contents = vec![255u8; size];
+        std::fs::write(&path, &contents).unwrap();
+        let result = run_application(&descriptor, &args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.stdout, Sha256::digest(&contents).to_vec());
+    }
+}
