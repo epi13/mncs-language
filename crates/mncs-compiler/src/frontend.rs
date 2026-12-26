@@ -11336,13 +11336,6 @@ impl<'a> BodyBuilder<'a> {
                         failure: FailureMode::Isolated,
                     },
                 };
-                if expected.is_some_and(|expected| expected != element_type.as_ref()) {
-                    diagnostics.push(elaboration_diagnostic(
-                        "MNE163",
-                        "projected sequence element does not have the required expression type",
-                        *span,
-                    ));
-                }
                 let id = self.new_value("elem");
                 self.push_operation(BodyOperation {
                     id: id.clone(),
@@ -11361,7 +11354,23 @@ impl<'a> BodyBuilder<'a> {
                     lowering: None,
                     portability: None,
                 });
-                Some(ResolvedBinding::plain(id, (**element_type).clone()))
+                let projected = ResolvedBinding::plain(id, (**element_type).clone());
+                // Apply the same outer-view conversions as record projections
+                // after emitting the index operation with its original type.
+                if let Some(wanted) = expected.filter(|ty| *ty != &projected.ty) {
+                    if let Some(borrowed) = self.borrow_view_for_expected(&projected, wanted) {
+                        return Some(borrowed);
+                    }
+                    if let Some(widened) = self.widen_view_for_expected(&projected, wanted) {
+                        return Some(widened);
+                    }
+                    diagnostics.push(elaboration_diagnostic(
+                        "MNE163",
+                        "projected sequence element does not have the required expression type",
+                        *span,
+                    ));
+                }
+                Some(projected)
             }
             AstExpr::Slice {
                 base,
@@ -11436,15 +11445,16 @@ impl<'a> BodyBuilder<'a> {
                 });
                 if let Some(wanted) = expected {
                     if wanted != &result_ty {
+                        let view = ResolvedBinding::plain(id.clone(), result_ty.clone());
+                        if let Some(widened) = self.widen_view_for_expected(&view, wanted) {
+                            return Some(widened);
+                        }
                         // Checked view-to-view narrowing (Profile 0.14,
                         // WEB-P-006): a derived view re-satisfies a narrower
                         // same-element expectation through an explicit
                         // runtime span check instead of refusing.
                         if self.profile_0_14() {
-                            if let Some(narrowed) = self.narrow_view_for_expected(
-                                &ResolvedBinding::plain(id.clone(), result_ty.clone()),
-                                wanted,
-                            ) {
+                            if let Some(narrowed) = self.narrow_view_for_expected(&view, wanted) {
                                 return Some(narrowed);
                             }
                         }

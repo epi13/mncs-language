@@ -85,3 +85,59 @@ fn comparison_is_scoped_to_bytes_and_profile_019() {
     assert!(!comparison("0.19", "[u64; up_to 4]", "<").is_valid());
     assert!(!comparison("0.19", "[byte; up_to 4]", "+").is_valid());
 }
+
+#[test]
+fn indexed_and_sliced_views_widen_without_changing_live_length() {
+    for expression in ["names[0]", "names[0][0..2]", "fixed[0]"] {
+        let source = format!(
+            "mncs 0.19;
+             module example.views;
+             fn check(value: [byte; up_to 4096]) -> (result: bool) {{
+                 let expected: [byte; up_to 4096] = [65,66];
+                 return value == expected;
+             }}
+             fn probe() -> (result: bool) {{
+                 let name: [byte; up_to 1024] = [65,66];
+                 let names: [[byte; up_to 1024]; up_to 16] = [name];
+                 let fixed: [[byte; 2]; 1] = [[65,66]];
+                 return check({expression});
+             }}"
+        );
+        let front = ReferenceCompiler::default().front_end(SourceEnvelope::inline(
+            SourceArtifactKind::Program,
+            "sequence-view-use",
+            source.clone(),
+        ));
+        assert!(front.is_valid(), "{expression}: {:?}", front.diagnostics);
+        let program = front.program.unwrap();
+        let request = ExecutionRequest {
+            schema_version: mncs_model::EXECUTION_REQUEST_SCHEMA_VERSION.to_owned(),
+            target: ExecutionTarget {
+                module: "example.views".into(),
+                function: "probe".into(),
+            },
+            arguments: vec![],
+            step_budget: 128,
+            policy: ExecutionPolicy::default(),
+            host_grants: vec![],
+            type_arguments: vec![],
+            call_depth_budget: None,
+        };
+        let body = mncs_model::execute_with_policy(&program, &request);
+        let ssa = mncs_model::execute_ssa(&program, &request);
+        assert_eq!(body.status, ExecutionStatus::Returned);
+        assert_eq!(ssa.status, ExecutionStatus::Returned);
+        assert_eq!(body.returned[0], ExecutionValue::Boolean { value: true });
+        assert_eq!(ssa.returned, body.returned);
+        let invalid = source
+            .replace("value: [byte; up_to 4096]", "value: [u64; up_to 4096]")
+            .replace("value == expected", "value.len == 2");
+        assert!(!ReferenceCompiler::default()
+            .front_end(SourceEnvelope::inline(
+                SourceArtifactKind::Program,
+                "mismatched-element",
+                invalid,
+            ))
+            .is_valid());
+    }
+}
