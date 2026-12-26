@@ -149,6 +149,19 @@ adapts a reserved name and optional locations. Generic envelopes and
 top-level schema changes are refused. Identity-bearing reads continue to
 use `structured_read_identity`. The recorded input digest covers the original bytes.
 
+Two explicit rules handle optional heterogeneous data. `{"object":true}`
+keeps an object or substitutes an empty object for any other input,
+including a missing field. `{"scalar":true}` projects a scalar into a
+record with string fields `kind` and `text`. The kinds are `missing`,
+`null`, `boolean`, `number` and `string`. Missing and null have empty text.
+Strings are decoded, booleans use lowercase JSON spelling, and numbers
+use decimal notation without an exponent. Binary64 values with no
+fraction are formatted as exact integers. Objects and arrays fail scalar
+projection. These rules are opt-in and do not change ordinary typed reads.
+For example, `{"rows.*.data":{"object":true},"rows.*.data.x":{"scalar":true}}`
+lets the application distinguish a missing value from a supplied null or
+numeric string. The same document and projected value limits apply.
+
 `structured_encode(value)` uses structured write authority and returns typed
 JSON with a final newline in up to 1024 pages of 4096 bytes. It writes no file.
 An entry may return a record named `PagedApplicationExit` with this page

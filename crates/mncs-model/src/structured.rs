@@ -113,6 +113,41 @@ pub(crate) fn structured_project_value(
     structured_read_value_with_policy(program, expected, grant, path, schema, None, Some(policy))
 }
 
+// Preserve the distinction between absent, null, string, boolean and number.
+// Consumers decide which representations are admissible. Integer-valued
+// floats need their exact base-ten integer, not a rounded display prefix.
+fn scalar_projection(value: Option<&JsonValue>) -> Result<JsonValue, StructuredFail> {
+    let (kind, text) = match value {
+        None => ("missing", String::new()),
+        Some(JsonValue::Null) => ("null", String::new()),
+        Some(JsonValue::String(value)) => ("string", value.clone()),
+        Some(JsonValue::Bool(flag)) => ("boolean", flag.to_string()),
+        Some(JsonValue::Number(number)) => {
+            let text = if number.is_f64() {
+                let float = number
+                    .as_f64()
+                    .ok_or_else(|| StructuredFail::invalid("invalid projection number"))?;
+                if float.fract() == 0.0 {
+                    format!("{float:.0}")
+                } else {
+                    float.to_string()
+                }
+            } else {
+                number.to_string()
+            };
+            ("number", text)
+        }
+        _ => return Err(StructuredFail::invalid("projection expected a scalar")),
+    };
+    Ok(serde_json::json!({"kind":kind,"text":text}))
+}
+
+fn projection_flag(rule: &JsonValue, name: &str) -> bool {
+    rule.as_object().is_some_and(|fields| {
+        fields.len() == 1 && fields.get(name).and_then(JsonValue::as_bool) == Some(true)
+    })
+}
+
 // Only the application supplies these paths. A star iterates existing array
 // elements. Defaults are applied top-down and never coerce present scalars.
 fn project_at(
@@ -143,6 +178,13 @@ fn project_at(
             if let Some(original) = fields.remove(source) {
                 fields.insert(key.to_owned(), original);
             }
+        } else if projection_flag(rule, "scalar") {
+            let scalar = scalar_projection(fields.get(key))?;
+            fields.insert(key.to_owned(), scalar);
+        } else if projection_flag(rule, "object") {
+            if !fields.get(key).is_some_and(JsonValue::is_object) {
+                fields.insert(key.to_owned(), JsonValue::Object(Map::new()));
+            }
         } else if fields.get(key).is_none_or(JsonValue::is_null) {
             fields.insert(key.to_owned(), rule.clone());
         }
@@ -169,7 +211,9 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
             || !(rule.as_str().is_some_and(valid_name)
                 || rule.is_number()
                 || rule.is_boolean()
-                || rule.as_object().is_some_and(Map::is_empty))
+                || rule.as_object().is_some_and(Map::is_empty)
+                || projection_flag(&rule, "scalar")
+                || projection_flag(&rule, "object"))
         {
             return Err(StructuredFail::invalid("unsupported projection rule"));
         }
@@ -2070,6 +2114,48 @@ mod tests {
         };
         assert_eq!(actual, value(identity.clone()));
         assert!(encode_pages(&program, &ty, &actual).is_ok());
+    }
+
+    #[test]
+    fn explicit_projection_distinguishes_wire_scalars_and_optional_objects() {
+        let mut input = serde_json::json!({"rows":[{},{"v":null},{"v":"1.5"},{"v":1.5},{"v":true},{"v":u64::MAX},{"v":-0.5},{"v":1.0e-7},{"v":1.0e18}]});
+        apply_projection(&mut input, br#"{"rows.*.v":{"scalar":true}}"#).unwrap();
+        for (i, (kind, text)) in [
+            ("missing", ""),
+            ("null", ""),
+            ("string", "1.5"),
+            ("number", "1.5"),
+            ("boolean", "true"),
+            ("number", "18446744073709551615"),
+            ("number", "-0.5"),
+            ("number", "0.0000001"),
+            ("number", "1000000000000000000"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                input["rows"][i]["v"],
+                serde_json::json!({"kind":kind,"text":text})
+            );
+        }
+        let mut values = serde_json::json!({"rows":[{"o":false},{"o":{"x":"ok"}},{}]});
+        apply_projection(
+            &mut values,
+            br#"{"rows.*.o":{"object":true},"rows.*.o.x":{"scalar":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(values["rows"][0]["o"]["x"]["kind"], "missing");
+        assert_eq!(values["rows"][1]["o"]["x"]["text"], "ok");
+        assert_eq!(values["rows"][2], values["rows"][0]);
+        for policy in [
+            r#"{"rows":{"scalar":true}}"#,
+            r#"{"x":{"scalar":false}}"#,
+            r#"{"x":{"object":true,"scalar":true}}"#,
+            r#"{"schema_version":{"scalar":true}}"#,
+        ] {
+            assert!(apply_projection(&mut values, policy.as_bytes()).is_err());
+        }
     }
 
     #[test]
