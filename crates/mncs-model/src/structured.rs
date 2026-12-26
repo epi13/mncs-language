@@ -133,32 +133,66 @@ fn inspected_kind(value: Option<&JsonValue>) -> &'static str {
     }
 }
 
-fn inspect_value(value: Option<&JsonValue>) -> JsonValue {
+fn inspect_value(value: Option<&JsonValue>, text_limit: Option<usize>) -> JsonValue {
     let text = value.and_then(JsonValue::as_str);
-    serde_json::json!({
+    let overflow = text_limit.is_some_and(|limit| text.is_some_and(|s| s.len() > limit));
+    let mut inspected = serde_json::json!({
         "kind": inspected_kind(value),
-        "text": text.unwrap_or_default(),
+        "text": if overflow { "" } else { text.unwrap_or_default() },
         "blank": text.is_some_and(|s| s.trim().is_empty()),
         "integer": value.and_then(JsonValue::as_i64).unwrap_or_default(),
-    })
+    });
+    if text_limit.is_some() {
+        inspected["overflow"] = JsonValue::Bool(overflow);
+    }
+    inspected
 }
 
-fn inspection_rule(rule: &JsonValue) -> Option<(&str, usize)> {
+struct Inspection<'a> {
+    mode: &'a str,
+    limit: usize,
+    text_limit: Option<usize>,
+}
+
+fn inspection_rule(rule: &JsonValue) -> Option<Inspection<'_>> {
     let object = rule.as_object()?;
     let mode = object.get("inspect")?.as_str()?;
-    match (mode, object.len()) {
-        ("value" | "values" | "rows", 1) => Some((mode, STRUCTURED_MAX_COLLECTION)),
-        ("values", 2) => {
-            let limit = usize::try_from(object.get("limit")?.as_u64()?).ok()?;
-            (1..=STRUCTURED_MAX_COLLECTION).contains(&limit).then_some((mode, limit))
+    let mut spec = Inspection {
+        mode,
+        limit: STRUCTURED_MAX_COLLECTION,
+        text_limit: None,
+    };
+    for (name, value) in object {
+        match (mode, name.as_str()) {
+            ("value" | "values" | "rows", "inspect") => {}
+            ("values", "limit") => {
+                let limit = usize::try_from(value.as_u64()?).ok()?;
+                if !(1..=STRUCTURED_MAX_COLLECTION).contains(&limit) {
+                    return None;
+                }
+                spec.limit = limit;
+            }
+            ("value" | "values", "text_limit") => {
+                let limit = usize::try_from(value.as_u64()?).ok()?;
+                if !(1..=STRUCTURED_MAX_STRING_BYTES).contains(&limit) {
+                    return None;
+                }
+                spec.text_limit = Some(limit);
+            }
+            _ => return None,
         }
-        _ => None,
     }
+    Some(spec)
 }
 
-fn inspect_field(value: Option<JsonValue>, mode: &str, limit: usize) -> JsonValue {
+fn inspect_field(value: Option<JsonValue>, spec: Inspection<'_>) -> JsonValue {
+    let Inspection {
+        mode,
+        limit,
+        text_limit,
+    } = spec;
     if mode == "value" {
-        return inspect_value(value.as_ref());
+        return inspect_value(value.as_ref(), text_limit);
     }
     let kind = inspected_kind(value.as_ref());
     let items = match value {
@@ -172,7 +206,7 @@ fn inspect_field(value: Option<JsonValue>, mode: &str, limit: usize) -> JsonValu
         .into_iter()
         .map(|item| {
             if mode == "values" {
-                return inspect_value(Some(&item));
+                return inspect_value(Some(&item), text_limit);
             }
             let mut row = Map::new();
             let is_object = item.is_object();
@@ -325,8 +359,8 @@ fn project_at(
             if !fields.contains_key(key) {
                 fields.insert(key.to_owned(), default.clone());
             }
-        } else if let Some((mode, limit)) = inspection_rule(rule) {
-            let view = inspect_field(fields.remove(key), mode, limit);
+        } else if let Some(spec) = inspection_rule(rule) {
+            let view = inspect_field(fields.remove(key), spec);
             fields.insert(key.to_owned(), view);
         } else if projection_flag(rule, "object_items") {
             let items = fields
@@ -2449,6 +2483,38 @@ mod tests {
             serde_json::json!({"doc":format!("[{}]", "0,".repeat(8192) + "0")}),
         ] {
             assert!(apply_projection(&mut invalid, policy).is_err());
+        }
+    }
+
+    #[test]
+    fn inspection_rejects_oversized_text_without_losing_neighbors() {
+        let gap: crate::CapabilityGap = serde_json::from_str(include_str!(
+            "../../../examples/capability-gaps/structured-text-limit.json"
+        ))
+        .unwrap();
+        gap.verify_identity().unwrap();
+        let mut doc = serde_json::json!({"items":["é","éa","",false],"key":"🦆"});
+        apply_projection(
+            &mut doc,
+            br#"{"items":{"inspect":"values","limit":4,"text_limit":2},"key":{"inspect":"value","text_limit":3}}"#,
+        )
+        .unwrap();
+        let rows = &doc["items"]["items"];
+        assert_eq!(rows[0]["text"], "é");
+        assert_eq!(rows[0]["overflow"], false);
+        assert_eq!(rows[1]["overflow"], true);
+        assert_eq!(rows[1]["kind"], "string");
+        assert_eq!(rows[1]["text"], "");
+        assert_eq!(rows[2]["overflow"], false);
+        assert_eq!(rows[3]["kind"], "boolean");
+        assert_eq!(doc["key"]["overflow"], true);
+        for policy in [
+            r#"{"x":{"inspect":"rows","text_limit":1}}"#,
+            r#"{"x":{"inspect":"value","text_limit":0}}"#,
+            r#"{"x":{"inspect":"values","text_limit":1048577}}"#,
+            r#"{"x":{"inspect":"values","text_limit":true}}"#,
+        ] {
+            assert!(apply_projection(&mut doc, policy.as_bytes()).is_err());
         }
     }
 

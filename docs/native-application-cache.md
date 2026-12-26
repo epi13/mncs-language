@@ -263,3 +263,10 @@ Both array modes return the original element `count`. With
 `{"inspect":"values","limit":4096}`, an oversized array retains its count
 and returns zero items. Compare the count to the limit before using items.
 This permits reporting a field error without admitting a partial array.
+
+Use `{"inspect":"values","limit":64,"text_limit":1024}` to observe up to
+64 elements with a 1,024-byte UTF-8 bound per string. With `text_limit`,
+each observation has an `overflow` flag. Oversized strings keep their kind
+and return empty text with the flag set. A consumer must check the flag
+before using the text. This also works for a single `value`. Without
+`text_limit` the original inspection shape is unchanged.
