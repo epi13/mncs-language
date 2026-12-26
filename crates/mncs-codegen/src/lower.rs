@@ -2873,10 +2873,7 @@ fn lower_instruction(
                 match element_valtype {
                     ValType::I32 => body.push(Instr::I32Load),
                     ValType::I64 => body.push(Instr::I64Load),
-                    // Bit-carried f64: an 8-byte I64 move carries the
-                    // payload bits exactly like the I64Store that
-                    // `store_element_width` emits for F64 below.
-                    ValType::F64 => body.push(Instr::I64Load),
+                    ValType::F64 => body.push(Instr::F64Load),
                 }
                 store_element_width(layout, instruction, 2, body)?;
             }
@@ -3069,11 +3066,7 @@ fn lower_instruction(
                 if is_byte {
                     body.push(Instr::I32Load8U);
                 } else {
-                    match element_valtype {
-                        ValType::I32 => body.push(Instr::I32Load),
-                        ValType::I64 => body.push(Instr::I64Load),
-                        ValType::F64 => body.push(Instr::I64Load),
-                    }
+                    load_valtype(element_valtype, body);
                 }
                 // [outaddr] [sval]; reload the destination lane value.
                 body.push(Instr::LocalGet(destination));
@@ -3084,11 +3077,7 @@ fn lower_instruction(
                     // round-trips the slot exactly like `replace` does.
                     body.push(Instr::I32Load);
                 } else {
-                    match element_valtype {
-                        ValType::I32 => body.push(Instr::I32Load),
-                        ValType::I64 => body.push(Instr::I64Load),
-                        ValType::F64 => body.push(Instr::I64Load),
-                    }
+                    load_valtype(element_valtype, body);
                 }
                 // [outaddr] [sval] [dval]; lane membership.
                 body.push(Instr::LocalGet(dst_at));
@@ -3101,17 +3090,11 @@ fn lower_instruction(
                 body.push(Instr::I64LtU);
                 body.push(Instr::I32And);
                 // [outaddr] [sval] [dval] [in]; select and store.
-                // The selected value is an I64-carried lane either way,
-                // so one store width serves integers and floats.
                 body.push(Instr::Select);
                 if is_byte {
                     body.push(Instr::I32Store);
                 } else {
-                    match element_valtype {
-                        ValType::I32 => body.push(Instr::I32Store),
-                        ValType::I64 => body.push(Instr::I64Store),
-                        ValType::F64 => body.push(Instr::I64Store),
-                    }
+                    store_valtype(element_valtype, body);
                 }
             }
         }
@@ -3696,10 +3679,19 @@ fn lower_instruction(
                 .position(|(name, _)| name == field)
                 .ok_or_else(|| format!("variant payload has no field {field:?}"))?;
             let dest = dest_local(layout, instruction)?;
+            let dest_ty = instruction
+                .outputs
+                .first()
+                .and_then(|output| layout.types.get(&output.identity))
+                .copied();
             let value = operand_local(layout, instruction, 0)?;
             body.push(Instr::LocalGet(value));
             emit_offset(body, ((index + 1) * 8) as i32);
-            load_instr(fields[index].1, body);
+            if let Some(ty) = dest_ty {
+                load_valtype(ty, body);
+            } else {
+                load_instr(fields[index].1, body);
+            }
             body.push(Instr::LocalSet(dest));
         }
         SsaInstructionKind::FiniteIsVariant {
@@ -3762,7 +3754,7 @@ fn lower_instruction(
             }
             let dest = dest_local(layout, instruction)?;
             emit_alloc(body, dest, (fields.len() as u32) * 8)?;
-            for (index, (name, width)) in fields.iter().enumerate() {
+            for (index, (name, _width)) in fields.iter().enumerate() {
                 let declared = &field_names[index];
                 if name != declared {
                     return Err(format!(
@@ -3773,7 +3765,7 @@ fn lower_instruction(
                 body.push(Instr::LocalGet(dest));
                 emit_offset(body, (index * 8) as i32);
                 body.push(Instr::LocalGet(operand));
-                store_width(*width, body);
+                store_instr(layout, instruction, index, body)?;
             }
         }
         SsaInstructionKind::RecordProject {
@@ -3791,10 +3783,19 @@ fn lower_instruction(
                 .position(|(name, _)| name == field)
                 .ok_or_else(|| format!("record layout has no field {field:?}"))?;
             let dest = dest_local(layout, instruction)?;
+            let dest_ty = instruction
+                .outputs
+                .first()
+                .and_then(|output| layout.types.get(&output.identity))
+                .copied();
             let value = operand_local(layout, instruction, 0)?;
             body.push(Instr::LocalGet(value));
             emit_offset(body, (index * 8) as i32);
-            load_instr(fields[index].1, body);
+            if let Some(ty) = dest_ty {
+                load_valtype(ty, body);
+            } else {
+                load_instr(fields[index].1, body);
+            }
             body.push(Instr::LocalSet(dest));
         }
     }
@@ -5179,9 +5180,7 @@ fn store_instr(
     match valtype {
         ValType::I64 => store_width(SlotWidth::W64, body),
         ValType::I32 => store_width(SlotWidth::W32, body),
-        // Floats are bit-carried: an f64 payload occupies a full 8-byte
-        // slot exactly like an i64 (I64Store is bitwise F64Store).
-        ValType::F64 => store_width(SlotWidth::W64, body),
+        ValType::F64 => body.push(Instr::F64Store),
     }
     Ok(())
 }
@@ -5201,9 +5200,7 @@ fn store_element_width(
     match valtype {
         ValType::I64 => store_width(SlotWidth::W64, body),
         ValType::I32 => store_width(SlotWidth::W32, body),
-        // Floats are bit-carried: an f64 element occupies a full 8-byte
-        // slot exactly like an i64.
-        ValType::F64 => store_width(SlotWidth::W64, body),
+        ValType::F64 => body.push(Instr::F64Store),
     }
     Ok(())
 }
