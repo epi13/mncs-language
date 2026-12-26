@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "typing.selection/view-candidates",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "5a0b6c73c3c7f48abf71a68bb5f6cd5f92ea6072",
+  "source_artifact": "sha256:da670f33fcada0c336b1e11c1953c1c7db82e4fa9b8c7a030faecbf2225865ee",
+  "source_location": "<local-path>/examples/view-selection.mncs",
+  "requested_semantics": "Allow capacity widening of bounded views on either side of select.",
+  "obstruction": "semantic_validation",
+  "active_profile": "0.19",
+  "backends": [
+    "body",
+    "ssa"
+  ],
+  "closest_supported_semantics": "MNB104 requires identical candidate bounds even after source widening.",
+  "reproducer": "Select an up_to 4 or up_to 8 view into an up_to 8 result.",
+  "protected_properties": [
+    "Preserve runtime lengths",
+    "Keep exact bounds and condition types"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Body and SSA return both runtime lengths for both conditions",
+    "Reject oversized narrowed values and mismatched elements"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "MNB104 rejects safe widening at the recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:5948b9f59df0146ca847e6ccb8d8d23c673ac92c51b0b710eb8d365a71507210"
+}

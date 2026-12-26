@@ -1,0 +1,12 @@
+mncs 0.19;
+module example.view_selection;
+
+fn size(choose: bool, small: [byte; up_to 4], large: [byte; up_to 8]) -> (result: u64) {
+    let left: [byte; up_to 8] = select(choose, small, large);
+    let right: [byte; up_to 8] = select(choose, large, small);
+    return left.len * 10 + right.len;
+}
+
+fn run() -> (result: u64) {
+    return size(true, [1,2,3], [1,2,3,4,5]) * 100 + size(false, [1,2,3], [1,2,3,4,5]);
+}
