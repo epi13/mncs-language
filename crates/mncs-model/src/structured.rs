@@ -269,6 +269,25 @@ fn project_at(
         } else if projection_flag(rule, "scalar") {
             let scalar = scalar_projection(fields.get(key))?;
             fields.insert(key.to_owned(), scalar);
+        } else if projection_flag(rule, "json_document") {
+            let Some(JsonValue::String(text)) = fields.get(key) else {
+                return Err(StructuredFail::invalid(
+                    "json_document requires a present string",
+                ));
+            };
+            let parsed = serde_json::from_str(text)
+                .map_err(|_| StructuredFail::invalid("invalid embedded JSON document"))?;
+            fields.insert(key.to_owned(), parsed);
+        } else if projection_flag(rule, "object_view") {
+            let original = fields.remove(key);
+            let (present, value) = match original {
+                Some(JsonValue::Object(value)) => (true, value),
+                _ => (false, Map::new()),
+            };
+            fields.insert(
+                key.to_owned(),
+                serde_json::json!({"present":present,"nonempty":!value.is_empty(),"value":value}),
+            );
         } else if projection_flag(rule, "object") {
             if !fields.get(key).is_some_and(JsonValue::is_object) {
                 fields.insert(key.to_owned(), JsonValue::Object(Map::new()));
@@ -306,6 +325,9 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
                 || projection_flag(&rule, "json_pages")
                 || projection_flag(&rule, "nullable_json_pages")
                 || projection_flag(&rule, "scalar")
+                || rule.as_array().is_some_and(Vec::is_empty)
+                || projection_flag(&rule, "json_document")
+                || projection_flag(&rule, "object_view")
                 || projection_flag(&rule, "object"))
         {
             return Err(StructuredFail::invalid("unsupported projection rule"));
@@ -2278,6 +2300,48 @@ mod tests {
             r#"{"schema_version":{"scalar":true}}"#,
         ] {
             assert!(apply_projection(&mut values, policy.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn embedded_documents_preserve_object_presence_before_defaults() {
+        let policy = br#"{
+            "doc":{"json_document":true},
+            "doc.rows":[],
+            "doc.rows.*.meta":{"object_view":true},
+            "doc.rows.*.meta.value.name":{"scalar":true}
+        }"#;
+        let mut doc = serde_json::json!({"doc":r#"{"rows":[{},{"meta":null},{"meta":{}},{"meta":{"name":"a\nb"}},{"meta":1}]}"#});
+        apply_projection(&mut doc, policy).unwrap();
+        for (index, (present, nonempty)) in [
+            (false, false),
+            (false, false),
+            (true, false),
+            (true, true),
+            (false, false),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let meta = &doc["doc"]["rows"][index]["meta"];
+            assert_eq!(meta["present"], *present);
+            assert_eq!(meta["nonempty"], *nonempty);
+        }
+        assert_eq!(
+            doc["doc"]["rows"][3]["meta"]["value"]["name"]["text"],
+            "a\nb"
+        );
+        let mut empty = serde_json::json!({"doc":"{}"});
+        apply_projection(&mut empty, policy).unwrap();
+        assert_eq!(empty["doc"]["rows"], serde_json::json!([]));
+        for mut invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"doc":true}),
+            serde_json::json!({"doc":"{]"}),
+            serde_json::json!({"doc":"{} {}"}),
+            serde_json::json!({"doc":format!("[{}]", "0,".repeat(8192) + "0")}),
+        ] {
+            assert!(apply_projection(&mut invalid, policy).is_err());
         }
     }
 

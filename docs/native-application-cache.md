@@ -186,6 +186,18 @@ Missing and non-string values fail. For example, the rule
 `{"rows.*.text":{"text_pages":true}}` projects the text field of each row.
 The same page and structured document limits apply.
 
+Use `{"json_document":true}` to decode a required string containing one JSON
+value before projecting its descendants. The input string and decoded tree
+must each fit the structured limits. The outer schema remains authoritative.
+An empty array rule `[]` supplies an empty collection for absent or null
+fields and preserves a supplied collection.
+
+Use `{"object_view":true}` to distinguish absent or non-object values from
+empty and populated objects. The result has `present`, `nonempty`, and
+`value` fields. Only objects are present. The value is the original object
+or an empty object, so subsequent projections can supply field defaults
+without changing the presence flags.
+
 Use `{"text_prefix":512}` to retain the longest complete UTF-8 prefix
 within a byte limit from 1 through 4096. The field must be a string.
 A leading scalar wider than the limit yields an empty string. Use this
