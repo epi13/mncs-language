@@ -746,9 +746,20 @@ fn lower_instruction(
             if *length as usize != instruction.inputs.len() {
                 return Err("sequence construction does not match its declared length".to_owned());
             }
-            let cell = dest.id.clone();
+            // Exact sequences are offsets. A view literal must expose a
+            // descriptor, never its backing allocation as a bare offset.
+            let view_cap = match &instruction.outputs[0].ty {
+                BodyType::Sequence { bound: mncs_model::SequenceBound::UpTo(cap), .. } => Some(*cap),
+                _ => None,
+            };
+            let storage = if view_cap.is_some() {
+                temporary(instruction, "literal_storage", ScalarTy::Cell)
+            } else {
+                dest.clone()
+            };
+            let cell = storage.id.clone();
             let mut insts = vec![ScalarInst::CellAlloc {
-                dest: dest.clone(),
+                dest: storage,
                 bytes: u64::from(*length) * 8,
             }];
             for index in 0..*length as usize {
@@ -757,6 +768,21 @@ fn lower_instruction(
                     byte_offset: index as u64 * 8,
                     width,
                     value: operand(instruction, index)?,
+                });
+            }
+            if let Some(view_cap) = view_cap {
+                let counter = ScalarTy::Int(IntegerType { bits: 64, signed: false });
+                let start = temporary(instruction, "literal_start", counter);
+                let end = temporary(instruction, "literal_end", counter);
+                insts.push(ScalarInst::Const { dest: start.clone(), value: 0 });
+                insts.push(ScalarInst::Const { dest: end.clone(), value: i128::from(*length) });
+                insts.push(ScalarInst::ViewConstruct {
+                    dest,
+                    source_bound: mncs_model::SequenceBound::Exact(*length),
+                    view_cap,
+                    source: cell,
+                    start: start.id,
+                    end: end.id,
                 });
             }
             Ok(ScalarInst::Sequence(insts))

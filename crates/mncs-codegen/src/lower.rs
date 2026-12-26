@@ -2748,13 +2748,41 @@ fn lower_instruction(
             element_type: _,
             length,
         } => {
-            // Exact sequences materialize as canonical cells with one
-            // 8-byte slot per element, exactly like record layouts.
+            // Literal elements always occupy eight-byte cells. A view
+            // result is an i64 descriptor; only its low word is an address.
             let dest = dest_local(layout, instruction)?;
-            emit_alloc(body, dest, *length * 8)?;
+            let view = matches!(
+                &instruction.outputs[0].ty,
+                BodyType::Sequence {
+                    bound: mncs_model::SequenceBound::UpTo(_),
+                    ..
+                }
+            );
+            if view {
+                let marker = if matches!(&instruction.outputs[0].ty,
+                    BodyType::Sequence { element, .. } if matches!(element.as_ref(), BodyType::Byte))
+                {
+                    crate::composite::VIEW_CELL_MARKER
+                } else {
+                    0
+                };
+                body.push(Instr::I32Const((*length * 8) as i32));
+                body.push(Instr::AllocCall);
+                body.push(Instr::I64ExtendI32U);
+                body.push(Instr::I64Const(
+                    (marker | (u64::from(*length) << 32)) as i64,
+                ));
+                body.push(Instr::I64Or);
+                body.push(Instr::LocalSet(dest));
+            } else {
+                emit_alloc(body, dest, *length * 8)?;
+            }
             for index in 0..*length as usize {
                 let operand = operand_local(layout, instruction, index)?;
                 body.push(Instr::LocalGet(dest));
+                if view {
+                    body.push(Instr::I32WrapI64);
+                }
                 emit_offset(body, (index * 8) as i32);
                 body.push(Instr::LocalGet(operand));
                 store_element_width(layout, instruction, index, body)?;

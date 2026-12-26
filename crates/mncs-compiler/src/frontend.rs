@@ -11382,7 +11382,26 @@ impl<'a> BodyBuilder<'a> {
                     ));
                     return None;
                 };
-                let view_cap = source_bound.ceiling();
+                // A generic range inherits its source Nat. Flattening it to
+                // the model ceiling here would reject narrow-profile traversals
+                // before specialization can check the actual capacity. Keep the
+                // existing checked narrowing path for a concrete target.
+                use mncs_model::SequenceBound;
+                let concrete_target = matches!(
+                    expected,
+                    Some(BodyType::Sequence {
+                        bound: SequenceBound::UpTo(_),
+                        ..
+                    })
+                );
+                let view_bound = match source_bound {
+                    SequenceBound::Param(name) | SequenceBound::UpToParam(name)
+                        if !concrete_target =>
+                    {
+                        SequenceBound::UpToParam(name.clone())
+                    }
+                    _ => SequenceBound::UpTo(source_bound.ceiling()),
+                };
                 let counter_type = BodyType::Integer(IntegerType {
                     bits: 64,
                     signed: false,
@@ -11395,14 +11414,14 @@ impl<'a> BodyBuilder<'a> {
                         BodyType::Sequence { element, .. } => (**element).clone(),
                         _ => BodyType::Named("invalid".to_owned()),
                     }),
-                    bound: mncs_model::SequenceBound::UpTo(view_cap),
+                    bound: view_bound.clone(),
                 };
                 let id = self.new_value("view");
                 self.push_operation(BodyOperation {
                     id: id.clone(),
                     kind: BodyOperationKind::ViewConstruct {
                         source_bound: source_bound.clone(),
-                        view_bound: mncs_model::SequenceBound::UpTo(view_cap),
+                        view_bound,
                     },
                     operands: vec![subject.id, start_value.id, end_value.id],
                     results: vec![BodyValue {

@@ -157,3 +157,92 @@ fn f(a: [u64; 2], b: [u64; 2]) -> (result: u64) {
         "expected MNE146 in {errors:?}"
     );
 }
+
+#[test]
+fn sliced_traversal_tracks_each_specialized_capacity() {
+    let program = elaborate(include_str!(
+        "../../../examples/source/backend-conformance/bounded-views.mncs"
+    ))
+    .expect("generic views keep their source Nat through slicing");
+    let mut bounds = Vec::new();
+    for function in &program.functions {
+        if !function.generic_params.is_empty() {
+            continue;
+        }
+        for iteration in &function.body.as_ref().unwrap().bounded_iterations {
+            assert_eq!(
+                iteration.sequence_bound,
+                Some(mncs_model::SequenceBound::UpTo(iteration.bound))
+            );
+            bounds.push(iteration.bound);
+        }
+    }
+    bounds.sort_unstable();
+    assert_eq!(bounds, [5, 64]);
+}
+
+#[test]
+fn sliced_traversal_cannot_bypass_defining_profile_ceiling() {
+    let mut resolver = MapResolver::default();
+    resolver.modules.insert(
+        "test.slice".into(),
+        r#"mncs 0.13;
+module test.slice;
+fn count<N: Nat>(data: [byte; up_to N]) -> (result: u64) {
+    iterate i over data[0..data.len] carrying n: u64 = 0 {
+        next n = n + 1;
+    }
+    return n;
+}"#
+        .into(),
+    );
+    for (capacity, allowed) in [(1024, true), (1025, false)] {
+        let envelope = resolver.envelope(
+            "root",
+            format!(
+                "mncs 0.19;\nmodule app.slice;\nuse test.slice as lib;\n\
+             fn run(x: [byte; up_to {capacity}]) -> (r: u64) {{ return lib.count(x); }}"
+            ),
+        );
+        let ast = parse(&envelope).ast.unwrap();
+        let result = elaborate_program_with_resolver(&ast, &resolver).0;
+        if allowed {
+            result.expect("the defining profile admits 1024");
+        } else {
+            let errors = result.unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|d| d.code == "MNE182" && d.message.contains("specialized")),
+                "{errors:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sliced_view_cannot_claim_an_unrelated_nat() {
+    use mncs_model::{BodyOperationKind, SequenceBound};
+    let mut program = elaborate(
+        r#"mncs 0.13;
+module test.unrelated;
+fn tail<N: Nat, M: Nat>(data: [byte; up_to N], other: [byte; M]) -> (result: [byte; up_to N]) {
+    return data[0..data.len];
+}"#,
+    )
+    .unwrap();
+    assert!(program.validate().valid);
+    let op = program.functions[0]
+        .body
+        .as_mut()
+        .unwrap()
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.operations)
+        .find(|op| matches!(op.kind, BodyOperationKind::ViewConstruct { .. }))
+        .unwrap();
+    if let BodyOperationKind::ViewConstruct { view_bound, .. } = &mut op.kind {
+        *view_bound = SequenceBound::UpToParam("M".to_owned());
+    }
+    assert!(program.validate().errors.iter().any(|d| d.code == "MNB092"));
+}

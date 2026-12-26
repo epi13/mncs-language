@@ -1,0 +1,65 @@
+mncs 0.13;
+module examples.bounded_views;
+
+fn literal_length() -> (result: u64)
+    property prop_literal_length
+{
+    let data: [byte; up_to 8] = [65];
+    return data.len;
+}
+
+fn empty() -> (result: u64) {
+    let data: [byte; up_to 8] = [];
+    return data.len;
+}
+
+fn repeated() -> (result: bool) {
+    let data: [u64; up_to 8] = [12345678901; 3];
+    return data.len == 3 && data[2] == 12345678901;
+}
+
+fn make_bytes() -> (result: [byte; up_to 4]) {
+    return [0, 255, 2, 3];
+}
+
+fn sliced() -> (result: bool) {
+    let original: [byte; up_to 4] = make_bytes();
+    let part: [byte; up_to 4] = original[1..3];
+    return original.len == 4 && part.len == 2 && part[0] == 255 && part[1] == 2;
+}
+
+fn count<N: Nat>(data: [byte; up_to N], start: u64) -> (result: u64) {
+    if start > data.len { return 0; }
+    iterate i over data[start..data.len] carrying n: u64 = 0 {
+        next n = n + 1;
+    }
+    return n;
+}
+
+fn suffix<N: Nat>(data: [byte; N], start: u64) -> (result: [byte; up_to N]) {
+    return data[start..data.len];
+}
+
+fn ranges() -> (result: bool) {
+    let data: [byte; 5] = [3, 4, 5, 6, 7];
+    let tail: [byte; up_to 5] = suffix(data, 2);
+    let short: [byte; up_to 64] = [8, 9];
+    return tail.len == 3 && tail[0] == 5 && count(tail, 1) == 2
+        && count(short, 0) == 2 && count(short, 2) == 0 && count(short, 3) == 0;
+}
+
+fn prop_literal_length() -> (result: bool) {
+    return literal_length() == 1 && empty() == 0 && repeated() && sliced();
+}
+
+fn remaining(start: u64) -> (result: u64)
+    property prop_remaining
+{
+    let data: [byte; up_to 64] = [0, 1, 2, 3];
+    return count(data, start);
+}
+
+fn prop_remaining(start: u64) -> (result: bool) {
+    if start > 4 { return remaining(start) == 0; }
+    return remaining(start) == 4 - start;
+}

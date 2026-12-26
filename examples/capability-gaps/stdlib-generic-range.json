@@ -1,0 +1,26 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "STDLIB-P-006",
+  "producer": "mncs-language",
+  "compiler_identity": "sha256:506e7c1df9433b7ab52c86a2085b0d1a1e2daa29c67eca3d9ed1e88ef2610a64",
+  "source_revision": "7044d37f6e754234e7a3ae572bfedb11a1869c83",
+  "source_artifact": "sha256:c5c1155e33cd6c364f8d607c293d3aff12372d4ec54e6cc88371bcb713c10f3a",
+  "source_location": "<local-path>/generic-range.mncs",
+  "requested_semantics": "Preserve the source Nat on a derived generic view until specialization; a 64-byte traversal in profile 0.13 was rejected with MNE182.",
+  "obstruction": "semantic_validation",
+  "active_profile": "0.13",
+  "backends": [],
+  "closest_supported_semantics": "Traverse a fixed profile-sized auxiliary domain.",
+  "reproducer": "mncs-stdlib@093c32bb2c234778ec947f186c616d236bda519e/pressures/generic-range.mncs",
+  "protected_properties": [
+    "Preserve the source Nat on a derived generic view until specialization; a 64-byte traversal in profile 0.13 was rejected with MNE182."
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Execute examples/source/backend-conformance/bounded-views.mncs on all five executable backends and enforce the defining module's profile ceiling."
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [],
+  "identity": "mncs:0.2:capability-gap:5e249f672229d894f6f4303c6eb7778f6ac44d8956062bfb54c59417c8ef348a"
+}

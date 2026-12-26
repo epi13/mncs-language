@@ -2840,13 +2840,23 @@ fn validate_operation(
                     "view range endpoints must have u64 type",
                 ));
             }
-            let SequenceBound::UpTo(capacity) = view_bound else {
-                errors.push(body_diagnostic(
-                    "MNB092",
-                    format!("{path}.kind.view_bound"),
-                    "view construction results must carry an UpTo bound",
-                ));
-                return;
+            let capacity = match view_bound {
+                SequenceBound::UpTo(capacity) => *capacity,
+                // Only the source's own Nat can supply a symbolic capacity.
+                // Specialization substitutes both bounds before execution.
+                SequenceBound::UpToParam(name)
+                    if source_bound.generic_param_name() == Some(name.as_str()) =>
+                {
+                    view_bound.ceiling()
+                }
+                _ => {
+                    errors.push(body_diagnostic(
+                        "MNB092",
+                        format!("{path}.kind.view_bound"),
+                        "view construction requires a concrete or source-derived UpTo bound",
+                    ));
+                    return;
+                }
             };
             let expected_result = BodyType::Sequence {
                 // Element type agreement with the source is checked below via
@@ -2880,7 +2890,7 @@ fn validate_operation(
                         "view construction result does not match its declared view type",
                     ));
                 }
-                if *capacity > MAX_SEQUENCE_BOUND {
+                if capacity > MAX_SEQUENCE_BOUND {
                     errors.push(body_diagnostic(
                         "MNB095",
                         format!("{path}.kind.view_bound"),

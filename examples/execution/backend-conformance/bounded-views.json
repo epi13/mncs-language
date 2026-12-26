@@ -1,0 +1,109 @@
+{
+  "name": "bounded-views",
+  "schema_version": "0.1",
+  "cases": [
+    {
+      "id": "literal_length",
+      "request": {
+        "schema_version": "0.1",
+        "target": {
+          "module": "examples.bounded_views",
+          "function": "literal_length"
+        },
+        "arguments": [],
+        "step_budget": 10000
+      },
+      "expected": [
+        {
+          "integer": {
+            "value": 1,
+            "type": {
+              "bits": 64,
+              "signed": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "empty",
+      "request": {
+        "schema_version": "0.1",
+        "target": {
+          "module": "examples.bounded_views",
+          "function": "empty"
+        },
+        "arguments": [],
+        "step_budget": 10000
+      },
+      "expected": [
+        {
+          "integer": {
+            "value": 0,
+            "type": {
+              "bits": 64,
+              "signed": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "repeated",
+      "request": {
+        "schema_version": "0.1",
+        "target": {
+          "module": "examples.bounded_views",
+          "function": "repeated"
+        },
+        "arguments": [],
+        "step_budget": 10000
+      },
+      "expected": [
+        {
+          "boolean": {
+            "value": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "sliced",
+      "request": {
+        "schema_version": "0.1",
+        "target": {
+          "module": "examples.bounded_views",
+          "function": "sliced"
+        },
+        "arguments": [],
+        "step_budget": 10000
+      },
+      "expected": [
+        {
+          "boolean": {
+            "value": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "ranges",
+      "request": {
+        "schema_version": "0.1",
+        "target": {
+          "module": "examples.bounded_views",
+          "function": "ranges"
+        },
+        "arguments": [],
+        "step_budget": 10000
+      },
+      "expected": [
+        {
+          "boolean": {
+            "value": true
+          }
+        }
+      ]
+    }
+  ]
+}
