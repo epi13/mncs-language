@@ -5248,6 +5248,7 @@ fn calls_in_expr(expr: &AstExpr, calls: &mut BTreeSet<String>) {
             calls_in_expr(element, calls);
         }
         AstExpr::Sha256Digest { view, .. } => calls_in_expr(view, calls),
+        AstExpr::StructuredEncode { value, .. } => calls_in_expr(value, calls),
         AstExpr::StructuredDigest { value, .. } => calls_in_expr(value, calls),
         AstExpr::ProcessRun { request, .. } => calls_in_expr(request, calls),
         AstExpr::ProcessLifecycle { argument, .. } => calls_in_expr(argument, calls),
@@ -5259,6 +5260,16 @@ fn calls_in_expr(expr: &AstExpr, calls: &mut BTreeSet<String>) {
         | AstExpr::StructuredRead { path, schema, .. } => {
             calls_in_expr(path, calls);
             calls_in_expr(schema, calls);
+        }
+        AstExpr::StructuredProject {
+            path,
+            schema,
+            extension_policy,
+            ..
+        } => {
+            calls_in_expr(path, calls);
+            calls_in_expr(schema, calls);
+            calls_in_expr(extension_policy, calls);
         }
         AstExpr::StructuredReadIdentity {
             path,
@@ -8002,6 +8013,129 @@ impl<'a> BodyBuilder<'a> {
             kind: BodyOperationKind::HostCall {
                 capability,
                 operation: "structured_digest".to_owned(),
+            },
+            operands: vec![operand.id],
+            results: vec![BodyValue {
+                id: id.clone(),
+                ty: result_ty.clone(),
+            }],
+            contracts: Vec::new(),
+            assumptions: Vec::new(),
+            machine_intent: None,
+            lowering: None,
+            portability: None,
+        });
+        Some(ResolvedBinding::plain(id, result_ty))
+    }
+
+    fn elaborate_structured_project(
+        &mut self,
+        path: &AstExpr,
+        schema: &AstExpr,
+        projection: &AstExpr,
+        span: SourceSpan,
+        expected: Option<&BodyType>,
+        env: &mut BindingEnv,
+        diagnostics: &mut Vec<SourceDiagnostic>,
+    ) -> Option<ResolvedBinding> {
+        let Some(result_ty) = expected.cloned() else {
+            diagnostics.push(elaboration_diagnostic(
+                "MNE295",
+                "structured_project requires an expected concrete result type",
+                span,
+            ));
+            return None;
+        };
+        if result_ty.has_unresolved_named() || result_ty.contains_generic_parameter() {
+            diagnostics.push(elaboration_diagnostic(
+                "MNE295",
+                "structured_project requires a resolved nominal or bounded concrete result type",
+                span,
+            ));
+            return None;
+        }
+        let capability =
+            self.check_host_authority("structured_read", "MNE296", "MNE297", span, diagnostics)?;
+        let path_binding = self.elaborate_structured_view(
+            path,
+            "structured_project path",
+            1024,
+            "MNE298",
+            env,
+            diagnostics,
+        )?;
+        let schema_binding = self.elaborate_structured_view(
+            schema,
+            "structured_project schema",
+            64,
+            "MNE299",
+            env,
+            diagnostics,
+        )?;
+        let policy_binding = self.elaborate_structured_view(
+            projection,
+            "structured_project projection policy",
+            256,
+            "MNE300",
+            env,
+            diagnostics,
+        )?;
+        let id = self.new_value("structured_project");
+        self.push_operation(BodyOperation {
+            id: id.clone(),
+            kind: BodyOperationKind::HostCall {
+                capability,
+                operation: "structured_project".to_owned(),
+            },
+            operands: vec![path_binding.id, schema_binding.id, policy_binding.id],
+            results: vec![BodyValue {
+                id: id.clone(),
+                ty: result_ty.clone(),
+            }],
+            contracts: Vec::new(),
+            assumptions: Vec::new(),
+            machine_intent: None,
+            lowering: None,
+            portability: None,
+        });
+        Some(ResolvedBinding::plain(id, result_ty))
+    }
+
+    fn elaborate_structured_encode(
+        &mut self,
+        value: &AstExpr,
+        span: SourceSpan,
+        expected: Option<&BodyType>,
+        env: &mut BindingEnv,
+        diagnostics: &mut Vec<SourceDiagnostic>,
+    ) -> Option<ResolvedBinding> {
+        let result_ty = BodyType::Sequence {
+            element: Box::new(BodyType::Sequence {
+                element: Box::new(BodyType::Byte),
+                bound: mncs_model::SequenceBound::UpTo(4096),
+            }),
+            bound: mncs_model::SequenceBound::UpTo(1024),
+        };
+        if expected.is_some_and(|expected| expected != &result_ty) {
+            diagnostics.push(elaboration_diagnostic(
+                "MNE280",
+                format!(
+                    "structured_encode produces {} which does not satisfy the required type",
+                    result_ty.semantic_name()
+                ),
+                span,
+            ));
+            return None;
+        }
+        let capability =
+            self.check_host_authority("structured_write", "MNE281", "MNE282", span, diagnostics)?;
+        let operand = self.elaborate_expr(value, None, env, diagnostics)?;
+        let id = self.new_value("structured_encode");
+        self.push_operation(BodyOperation {
+            id: id.clone(),
+            kind: BodyOperationKind::HostCall {
+                capability,
+                operation: "structured_encode".to_owned(),
             },
             operands: vec![operand.id],
             results: vec![BodyValue {
@@ -10789,6 +10923,9 @@ impl<'a> BodyBuilder<'a> {
             AstExpr::Sha256Digest { view, span } => {
                 self.elaborate_sha256_digest(view, *span, expected, env, diagnostics)
             }
+            AstExpr::StructuredEncode { value, span } => {
+                self.elaborate_structured_encode(value, *span, expected, env, diagnostics)
+            }
             AstExpr::StructuredDigest { value, span } => {
                 self.elaborate_structured_digest(value, *span, expected, env, diagnostics)
             }
@@ -10817,6 +10954,20 @@ impl<'a> BodyBuilder<'a> {
             AstExpr::StructuredRead { path, schema, span } => {
                 self.elaborate_structured_read(path, schema, *span, expected, env, diagnostics)
             }
+            AstExpr::StructuredProject {
+                path,
+                schema,
+                extension_policy,
+                span,
+            } => self.elaborate_structured_project(
+                path,
+                schema,
+                extension_policy,
+                *span,
+                expected,
+                env,
+                diagnostics,
+            ),
             AstExpr::StructuredReadIdentity {
                 path,
                 schema,

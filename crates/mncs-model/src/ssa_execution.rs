@@ -3820,6 +3820,34 @@ fn execute_instruction(
                 result.effects.extend(invocation.effects);
                 return false;
             }
+            if operation == "structured_encode" {
+                let input = instruction
+                    .inputs
+                    .first()
+                    .and_then(|id| value_types.get(id).zip(values.get(id)));
+                let (Some(output), Some((ty, value))) = (instruction.outputs.first(), input) else {
+                    result.fail(
+                        ExecutionStatus::InvalidRequest,
+                        instruction_identity(instruction),
+                        "missing structured_encode binding".to_owned(),
+                    );
+                    return true;
+                };
+                match crate::structured::encode_pages(program, ty, value) {
+                    Ok(value) => {
+                        values.insert_ref(&output.identity, value);
+                        return false;
+                    }
+                    Err(reason) => {
+                        result.fail(
+                            ExecutionStatus::InvalidRequest,
+                            instruction_identity(instruction),
+                            reason,
+                        );
+                        return true;
+                    }
+                }
+            }
             if operation == "structured_decode" {
                 let Some(output) = instruction.outputs.first() else {
                     result.fail(
@@ -3854,7 +3882,7 @@ fn execute_instruction(
             }
             if matches!(
                 operation.as_str(),
-                "structured_read" | "structured_read_identity"
+                "structured_read" | "structured_read_identity" | "structured_project"
             ) {
                 let Some(output) = instruction.outputs.first() else {
                     result.fail(
@@ -3898,7 +3926,7 @@ fn execute_instruction(
                         return true;
                     }
                 };
-                let extension_policy = if operation == "structured_read_identity" {
+                let extension_policy = if operation != "structured_read" {
                     match crate::execution::structured_view_operand_ssa(
                         &instruction.inputs,
                         values,
@@ -3926,9 +3954,15 @@ fn execute_instruction(
                         )
                     },
                     |policy| {
-                        crate::structured::structured_read_identity_value(
-                            program, &output.ty, grant, &path, &schema, policy,
-                        )
+                        if operation == "structured_project" {
+                            crate::structured::structured_project_value(
+                                program, &output.ty, grant, &path, &schema, policy,
+                            )
+                        } else {
+                            crate::structured::structured_read_identity_value(
+                                program, &output.ty, grant, &path, &schema, policy,
+                            )
+                        }
                     },
                 );
                 match read {

@@ -739,6 +739,18 @@ pub enum AstExpr {
         pointer: Box<AstExpr>,
         span: SourceSpan,
     },
+    /// Profile 0.19 structured_project for schema-owned JSON projections.
+    StructuredProject {
+        path: Box<AstExpr>,
+        schema: Box<AstExpr>,
+        extension_policy: Box<AstExpr>,
+        span: SourceSpan,
+    },
+    /// Profile 0.19 structured_encode for schema-owned JSON projections.
+    StructuredEncode {
+        value: Box<AstExpr>,
+        span: SourceSpan,
+    },
     /// Generic type-directed bounded artifact ingress
     /// `structured_read(path, schema)` (Profile 0.18). The expected result
     /// type supplies the nominal decoder contract; path and schema carry
@@ -978,11 +990,13 @@ impl AstExpr {
             | Self::HostRead { span, .. }
             | Self::ClockRead { span, .. }
             | Self::Sha256Digest { span, .. }
+            | Self::StructuredEncode { span, .. }
             | Self::StructuredDigest { span, .. }
             | Self::ProcessRun { span, .. }
             | Self::ProcessLifecycle { span, .. }
             | Self::StructuredDecode { span, .. }
             | Self::StructuredRead { span, .. }
+            | Self::StructuredProject { span, .. }
             | Self::StructuredReadIdentity { span, .. }
             | Self::ProviderCall { span, .. }
             | Self::StructuredWrite { span, .. }
@@ -3551,6 +3565,32 @@ impl<'a> Parser<'a> {
                 );
                 None
             }
+            ("structured_encode", 1) => {
+                if !profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19) {
+                    self.error(
+                        "MNP213",
+                        "structured_encode requires source profile 0.19 or later",
+                        vec![TokenKind::RightParen],
+                    );
+                    return None;
+                }
+                let mut iter = arguments.into_iter();
+                let (Some(value),) = (iter.next(),) else {
+                    return None;
+                };
+                Some(AstExpr::StructuredEncode {
+                    value: Box::new(value),
+                    span,
+                })
+            }
+            ("structured_encode", _) => {
+                self.error(
+                    "MNP218",
+                    "incorrect structured_encode argument count",
+                    vec![TokenKind::RightParen],
+                );
+                None
+            }
             ("structured_digest", 1) => {
                 if !profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_16) {
                     self.error(
@@ -3677,6 +3717,36 @@ impl<'a> Parser<'a> {
                 self.error(
                     "MNP218",
                     "structured_read takes exactly a path and schema byte-view argument",
+                    vec![TokenKind::RightParen],
+                );
+                None
+            }
+            ("structured_project", 3) => {
+                if !profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19) {
+                    self.error(
+                        "MNP221",
+                        "structured_project requires source profile 0.19 or later",
+                        vec![TokenKind::RightParen],
+                    );
+                    return None;
+                }
+                let mut iter = arguments.into_iter();
+                let (Some(path), Some(schema), Some(extension_policy)) =
+                    (iter.next(), iter.next(), iter.next())
+                else {
+                    return None;
+                };
+                Some(AstExpr::StructuredProject {
+                    path: Box::new(path),
+                    schema: Box::new(schema),
+                    extension_policy: Box::new(extension_policy),
+                    span,
+                })
+            }
+            ("structured_project", _) => {
+                self.error(
+                    "MNP218",
+                    "incorrect structured_project argument count",
                     vec![TokenKind::RightParen],
                 );
                 None
@@ -5560,6 +5630,7 @@ fn is_profile08_intrinsic(name: &str) -> bool {
             | "fs_sync_at"
             | "clock_read"
             | "sha256_digest"
+            | "structured_encode"
             | "structured_digest"
             | "process_run"
             | "process_start"
@@ -5568,6 +5639,7 @@ fn is_profile08_intrinsic(name: &str) -> bool {
             | "process_reap"
             | "structured_decode"
             | "structured_read"
+            | "structured_project"
             | "structured_read_identity"
             | "provider_call"
             | "structured_write"

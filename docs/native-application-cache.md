@@ -135,3 +135,22 @@ can also determine a generic sequence capacity for a sibling sequence
 literal. The compiler checks its length and element type against the
 inferred signature. Literal-only calls still require explicit parameters
 when no other argument establishes the capacity.
+
+## Structured views and paged reports in profile 0.19
+
+`structured_project(path, schema, policy)` requires structured read authority.
+It checks the external schema before projecting into the expected type.
+The policy is a JSON object of up to 256 bytes. Dot-separated keys name
+fields and `*` visits each array element. String rules rename a sibling,
+rejecting conflicting names. Numbers, booleans and empty objects supply
+missing or null fields. Parent defaults apply before child defaults.
+For example, `{"scope.module_name":"module","rows.*.position":{},"rows.*.position.line":0}`
+adapts a reserved name and optional locations. Generic envelopes and
+top-level schema changes are refused. Identity-bearing reads continue to
+use `structured_read_identity`. The recorded input digest covers the original bytes.
+
+`structured_encode(value)` uses structured write authority and returns typed
+JSON with a final newline in up to 1024 pages of 4096 bytes. It writes no file.
+An entry may return a record named `PagedApplicationExit` with this page
+sequence as stdout, i64 exit_code and up to 1024 bytes of stderr. The CLI
+concatenates pages in order. Flat ApplicationExit limits remain unchanged.

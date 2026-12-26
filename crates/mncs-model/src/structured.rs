@@ -80,7 +80,7 @@ pub fn structured_read_value(
     path: &[u8],
     schema: &[u8],
 ) -> Result<(ExecutionValue, StructuredEffect), StructuredFail> {
-    structured_read_value_with_policy(program, expected, grant, path, schema, None)
+    structured_read_value_with_policy(program, expected, grant, path, schema, None, None)
 }
 
 /// Read an identity-bearing external contract.  The ordinary structured
@@ -99,7 +99,99 @@ pub fn structured_read_identity_value(
     extension_policy: &[u8],
 ) -> Result<(ExecutionValue, StructuredEffect), StructuredFail> {
     let policy = parse_identity_extension_policy(extension_policy)?;
-    structured_read_value_with_policy(program, expected, grant, path, schema, Some(&policy))
+    structured_read_value_with_policy(program, expected, grant, path, schema, Some(&policy), None)
+}
+
+pub(crate) fn structured_project_value(
+    program: &Program,
+    expected: &BodyType,
+    grant: &HostGrant,
+    path: &[u8],
+    schema: &[u8],
+    policy: &[u8],
+) -> Result<(ExecutionValue, StructuredEffect), StructuredFail> {
+    structured_read_value_with_policy(program, expected, grant, path, schema, None, Some(policy))
+}
+
+// Only the application supplies these paths. A star iterates existing array
+// elements. Defaults are applied top-down and never coerce present scalars.
+fn project_at(
+    value: &mut JsonValue,
+    path: &[&str],
+    rule: &JsonValue,
+) -> Result<(), StructuredFail> {
+    let key = path[0];
+    if key == "*" {
+        for item in value
+            .as_array_mut()
+            .ok_or_else(|| StructuredFail::invalid("projection expected an array"))?
+        {
+            project_at(item, &path[1..], rule)?;
+        }
+    } else {
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| StructuredFail::invalid("projection expected an object"))?;
+        if path.len() > 1 {
+            if let Some(child) = fields.get_mut(key) {
+                project_at(child, &path[1..], rule)?;
+            }
+        } else if let Some(source) = rule.as_str() {
+            if fields.contains_key(source) && fields.contains_key(key) {
+                return Err(StructuredFail::invalid("ambiguous projection alias"));
+            }
+            if let Some(original) = fields.remove(source) {
+                fields.insert(key.to_owned(), original);
+            }
+        } else if fields.get(key).is_none_or(JsonValue::is_null) {
+            fields.insert(key.to_owned(), rule.clone());
+        }
+    }
+    Ok(())
+}
+
+fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), StructuredFail> {
+    if policy.len() > 256 {
+        return Err(StructuredFail::invalid("projection policy too large"));
+    }
+    let rules: std::collections::BTreeMap<String, JsonValue> = serde_json::from_slice(policy)
+        .map_err(|_| StructuredFail::invalid("projection requires a JSON object"))?;
+    for (name, rule) in rules {
+        let path: Vec<_> = name.split('.').collect();
+        let valid_name = |part: &str| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        };
+        if path.first() == Some(&"schema_version")
+            || (path.len() == 1 && rule.as_str() == Some("schema_version"))
+            || path.len() > STRUCTURED_MAX_DEPTH
+            || path.last() == Some(&"*")
+            || path.iter().any(|k| *k != "*" && !valid_name(k))
+            || !(rule.as_str().is_some_and(valid_name)
+                || rule.is_number()
+                || rule.is_boolean()
+                || rule.as_object().is_some_and(Map::is_empty))
+        {
+            return Err(StructuredFail::invalid("unsupported projection rule"));
+        }
+        project_at(document, &path, &rule)?;
+        enforce_json_bounds(document)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn encode_pages(
+    program: &Program,
+    ty: &BodyType,
+    value: &ExecutionValue,
+) -> Result<ExecutionValue, String> {
+    let json = encode_typed_value(program, ty, value, 0, true).map_err(|e| format!("{e:?}"))?;
+    enforce_json_bounds(&json).map_err(|e| format!("{e:?}"))?;
+    let mut bytes = serde_json::to_vec(&json).map_err(|e| e.to_string())?;
+    bytes.push(10);
+    if bytes.len() > STRUCTURED_ARTIFACT_MAX_BYTES {
+        return Err("encoded JSON exceeds output limit".into());
+    }
+    Ok(crate::execution::process_capture_pages(&bytes))
 }
 
 fn structured_read_value_with_policy(
@@ -109,6 +201,7 @@ fn structured_read_value_with_policy(
     path: &[u8],
     schema: &[u8],
     extension_policy: Option<&BTreeSet<String>>,
+    projection: Option<&[u8]>,
 ) -> Result<(ExecutionValue, StructuredEffect), StructuredFail> {
     let schema = schema_label(schema)?;
     let artifact_path = resolve_artifact_path(grant, path, false)?;
@@ -142,7 +235,14 @@ fn structured_read_value_with_policy(
         )));
     }
 
-    let value = decode_document(program, expected, &bytes, &schema, extension_policy)?;
+    let value = decode_document(
+        program,
+        expected,
+        &bytes,
+        &schema,
+        extension_policy,
+        projection,
+    )?;
     let digest = sha256_hex(&bytes);
     Ok((
         value,
@@ -452,6 +552,7 @@ fn decode_document(
     bytes: &[u8],
     schema: &str,
     extension_policy: Option<&BTreeSet<String>>,
+    projection: Option<&[u8]>,
 ) -> Result<ExecutionValue, StructuredFail> {
     let json: JsonValue = serde_json::from_slice(bytes).map_err(|error| {
         StructuredFail::invalid(format!("structured artifact is not valid JSON: {error}"))
@@ -462,6 +563,11 @@ fn decode_document(
             "structured artifact must be a JSON object",
         ));
     };
+    if projection.is_some() && schema == STRUCTURED_ARTIFACT_SCHEMA_VERSION {
+        return Err(StructuredFail::invalid(
+            "cannot project an identity envelope",
+        ));
+    }
     let expected_envelope_fields = [
         "interface_identity",
         "schema_version",
@@ -472,6 +578,9 @@ fn decode_document(
     .map(str::to_owned)
     .collect::<BTreeSet<_>>();
     let actual_envelope_fields = envelope.keys().cloned().collect::<BTreeSet<_>>();
+    if projection.is_some() && actual_envelope_fields == expected_envelope_fields {
+        return Err(StructuredFail::invalid("cannot project a generic envelope"));
+    }
     if actual_envelope_fields != expected_envelope_fields {
         let actual_schema = envelope
             .remove("schema_version")
@@ -507,14 +616,11 @@ fn decode_document(
                 );
             }
         }
-        return decode_typed_value(
-            program,
-            expected,
-            &JsonValue::Object(envelope),
-            0,
-            true,
-            extension_policy,
-        );
+        let mut document = JsonValue::Object(envelope);
+        if let Some(policy) = projection {
+            apply_projection(&mut document, policy)?;
+        }
+        return decode_typed_value(program, expected, &document, 0, true, extension_policy);
     }
     let actual_schema = envelope
         .get("schema_version")
@@ -1842,5 +1948,50 @@ mod tests {
             std::process::id(),
             label
         ))
+    }
+
+    #[test]
+    fn projection_is_opt_in_and_preserves_schema_and_types() {
+        let (program, ty) = program();
+        let bytes = br#"{"schema_version":"sample/1","label":"native","count":null}"#;
+        let policy = br#"{"name":"label","count":7}"#;
+        let read = |input: &[u8], schema: &str, rules: Option<&[u8]>| {
+            decode_document(&program, &ty, input, schema, None, rules)
+        };
+        assert!(read(bytes, "sample/1", None).is_err());
+        assert!(read(bytes, "other/1", Some(policy)).is_err());
+        assert!(read(
+            br#"{"schema_version":"sample/1","label":"native","count":"7"}"#,
+            "sample/1",
+            Some(policy)
+        )
+        .is_err());
+        let actual = read(bytes, "sample/1", Some(policy)).unwrap();
+        let BodyType::Record { identity, .. } = &ty else {
+            unreachable!()
+        };
+        assert_eq!(actual, value(identity.clone()));
+        assert!(encode_pages(&program, &ty, &actual).is_ok());
+    }
+
+    #[test]
+    fn projection_validates_aliases_and_defaults_array_elements() {
+        let mut input = serde_json::json!({"rows":[{},{"pos":null},{"pos":{"line":9}}]});
+        apply_projection(&mut input, br#"{"rows.*.pos.line":0,"rows.*.pos":{}}"#).unwrap();
+        assert_eq!(
+            input,
+            serde_json::json!({"rows":[{"pos":{"line":0}},{"pos":{"line":0}},{"pos":{"line":9}}]})
+        );
+        for policy in [
+            r#"{"schema_version":"source"}"#,
+            r#"{"name":"schema_version"}"#,
+            r#"{"rows.*":0}"#,
+            r#"{"x..y":0}"#,
+            r#"{"rows":"other"}"#,
+        ] {
+            let mut document = serde_json::json!({"rows":[],"other":1});
+            assert!(apply_projection(&mut document, policy.as_bytes()).is_err());
+        }
+        assert!(apply_projection(&mut input, &[32; 257]).is_err());
     }
 }

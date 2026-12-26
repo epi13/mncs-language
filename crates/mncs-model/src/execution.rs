@@ -1576,7 +1576,7 @@ const PROCESS_CAPTURE_PAGE: usize = 4096;
 const PROCESS_CAPTURE_PAGES: usize =
     crate::process::MAX_CAPTURE_BYTES.div_ceil(PROCESS_CAPTURE_PAGE);
 
-fn process_capture_pages(bytes: &[u8]) -> ExecutionValue {
+pub(crate) fn process_capture_pages(bytes: &[u8]) -> ExecutionValue {
     ExecutionValue::Sequence {
         values: bytes
             .chunks(PROCESS_CAPTURE_PAGE)
@@ -6757,6 +6757,34 @@ fn execute_operation(
                 result.effects.extend(invocation.effects);
                 return None;
             }
+            if operation_id == "structured_encode" {
+                let input = operation
+                    .operands
+                    .first()
+                    .and_then(|id| value_types.get(id).zip(values.get(id)));
+                let (Some(output), Some((ty, value))) = (operation.results.first(), input) else {
+                    result.fail(
+                        ExecutionStatus::InvalidRequest,
+                        Some(identity.clone()),
+                        "missing structured_encode binding".to_owned(),
+                    );
+                    return Some(result.clone());
+                };
+                match crate::structured::encode_pages(program, ty, value) {
+                    Ok(value) => {
+                        values.insert(output.id.clone(), value);
+                        return None;
+                    }
+                    Err(reason) => {
+                        result.fail(
+                            ExecutionStatus::InvalidRequest,
+                            Some(identity.clone()),
+                            reason,
+                        );
+                        return Some(result.clone());
+                    }
+                }
+            }
             if operation_id == "structured_decode" {
                 let Some(output) = operation.results.first() else {
                     result.fail(
@@ -6785,7 +6813,7 @@ fn execute_operation(
             }
             if matches!(
                 operation_id.as_str(),
-                "structured_read" | "structured_read_identity"
+                "structured_read" | "structured_read_identity" | "structured_project"
             ) {
                 let Some(result_type) = operation.results.first().map(|value| &value.ty) else {
                     result.fail(
@@ -6829,7 +6857,7 @@ fn execute_operation(
                         return Some(result.clone());
                     }
                 };
-                let extension_policy = if operation_id == "structured_read_identity" {
+                let extension_policy = if operation_id != "structured_read" {
                     match structured_view_operand(
                         operation,
                         &values,
@@ -6861,14 +6889,25 @@ fn execute_operation(
                         )
                     },
                     |policy| {
-                        crate::structured::structured_read_identity_value(
-                            program,
-                            result_type,
-                            grant,
-                            &path,
-                            &schema,
-                            policy,
-                        )
+                        if operation_id == "structured_project" {
+                            crate::structured::structured_project_value(
+                                program,
+                                result_type,
+                                grant,
+                                &path,
+                                &schema,
+                                policy,
+                            )
+                        } else {
+                            crate::structured::structured_read_identity_value(
+                                program,
+                                result_type,
+                                grant,
+                                &path,
+                                &schema,
+                                policy,
+                            )
+                        }
                     },
                 );
                 match read {

@@ -1807,6 +1807,7 @@ fn application_exit_from_output(
             .map(|(_, value)| value)
             .ok_or_else(|| format!("ApplicationExit is missing {name}"))
     };
+    let paged = matches!(returned.first(), Some(ExecutionValue::Record { name, .. }) if name == "PagedApplicationExit");
     let bytes = |name: &str| -> Result<Vec<u8>, String> {
         let ExecutionValue::Sequence { values } = find(name)? else {
             return Err(format!("ApplicationExit {name} is not a byte view"));
@@ -1815,6 +1816,24 @@ fn application_exit_from_output(
             return Err(format!(
                 "ApplicationExit {name} exceeds the 1024-byte bound"
             ));
+        }
+        if paged && name == "stdout" {
+            let mut output = Vec::new();
+            for page in values.iter() {
+                let ExecutionValue::Sequence { values } = page else {
+                    return Err("expected a stdout byte page".into());
+                };
+                if values.len() > 4096 {
+                    return Err("stdout page exceeds 4096 bytes".into());
+                }
+                for byte in values.iter() {
+                    let ExecutionValue::Byte { value } = byte else {
+                        return Err("invalid stdout page".into());
+                    };
+                    output.push(u8::try_from(*value).map_err(|_| "invalid stdout byte")?);
+                }
+            }
+            return Ok(output);
         }
         values
             .iter()
@@ -8372,4 +8391,53 @@ fn print_usage() {
     eprintln!("  mncs evidence-check <evidence.json> <current.json>");
     eprintln!("  mncs syntax-metrics <source> [source ...]");
     eprintln!("  mncs syntax-tournament <tournament.json>");
+}
+
+#[cfg(test)]
+mod application_output_tests {
+    use super::{application_exit_from_output, ExecutionValue, SemanticId};
+    use mncs_model::IntegerType;
+
+    fn sequence(items: Vec<ExecutionValue>) -> ExecutionValue {
+        ExecutionValue::Sequence {
+            values: items.into(),
+        }
+    }
+
+    #[test]
+    fn paged_stdout_preserves_order_and_flat_exit_bounds() {
+        let bytes = |n| sequence(vec![ExecutionValue::Byte { value: 65 }; n]);
+        let read = |name: &str, stdout: ExecutionValue| {
+            application_exit_from_output(&[ExecutionValue::Record {
+                type_identity: SemanticId("fixture".into()),
+                name: name.into(),
+                fields: vec![
+                    (
+                        "exit_code".into(),
+                        ExecutionValue::Integer {
+                            value: 0,
+                            ty: IntegerType {
+                                bits: 64,
+                                signed: true,
+                            },
+                        },
+                    ),
+                    ("stdout".into(), stdout),
+                    ("stderr".into(), bytes(0)),
+                ]
+                .into(),
+            }])
+        };
+        let pages = sequence(vec![
+            bytes(4096),
+            sequence(vec![ExecutionValue::Byte { value: 66 }]),
+        ]);
+        let (out, _, _) = read("PagedApplicationExit", pages).unwrap();
+        assert_eq!(out.len(), 4097);
+        assert_eq!(out[4096], 66);
+        assert!(read("ApplicationExit", bytes(1025)).is_err());
+        assert!(read("PagedApplicationExit", sequence(vec![bytes(4097)])).is_err());
+        assert!(read("PagedApplicationExit", sequence(vec![bytes(0); 1025])).is_err());
+        assert!(read("PagedApplicationExit", bytes(1)).is_err());
+    }
 }
