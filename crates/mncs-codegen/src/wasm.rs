@@ -823,6 +823,43 @@ fn execute_raw(
                 pop(&mut stack)?;
             }
             Instr::LocalGet(index) => {
+                // Region evacuation flattens wide immutable cells to scratch
+                // locals and restores them one word at a time. Fuse only the
+                // exact stack-neutral sequences. Fall through for tracing,
+                // partial fuel, invalid operands or traps to preserve precise
+                // instruction accounting and error order.
+                if !trace_enabled && opcode_budget.saturating_sub(*steps) >= 5 {
+                    match &function.body[ip + 1..] {
+                        [Instr::I32WrapI64, Instr::I32Const(offset), Instr::I32Add,
+                         Instr::I64Load, Instr::LocalSet(dst), ..] => {
+                            if let Some(&base) = locals.get(*index as usize) {
+                                if let Some(slot) = locals.get_mut(*dst as usize) {
+                                    let addr = (base as i32).wrapping_add(*offset);
+                                    if let Ok(word) = runtime.load(i64::from(addr), 8) {
+                                        *slot = word as i64;
+                                        *steps += 5;
+                                        ip += 6;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        [Instr::I32Const(offset), Instr::I32Add, Instr::LocalGet(src),
+                         Instr::I64Store, ..] => {
+                            if let (Some(&base), Some(&word)) =
+                                (locals.get(*index as usize), locals.get(*src as usize))
+                            {
+                                let addr = (base as i32).wrapping_add(*offset);
+                                if runtime.store(i64::from(addr), 8, word as u64).is_ok() {
+                                    *steps += 4;
+                                    ip += 5;
+                                    continue;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let value = *locals.get(*index as usize).ok_or_else(|| {
                     trap(
                         ExecutionStatus::InvalidRequest,
@@ -2698,6 +2735,47 @@ fn decode_instr(payload: &[u8], cursor: usize) -> Result<(Instr, usize), WasmTra
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratch_word_round_trip_preserves_fuel_and_traps() {
+        let module = WasmModule {
+            functions: vec![WasmFunction {
+                name: "scratch".to_owned(),
+                params: vec![ValType::I32, ValType::I64, ValType::I64],
+                results: vec![ValType::I64],
+                locals: vec![ValType::I64],
+                body: vec![
+                    Instr::LocalGet(0), Instr::I32Const(8), Instr::I32Add,
+                    Instr::LocalGet(1), Instr::I64Store,
+                    Instr::LocalGet(2), Instr::I32WrapI64, Instr::I32Const(8),
+                    Instr::I32Add, Instr::I64Load, Instr::LocalSet(3),
+                    Instr::LocalGet(3),
+                ],
+            }],
+            memory: Some(WasmMemory { min_pages: 1 }),
+            globals: Vec::new(),
+            imports: Vec::new(),
+        };
+        let run = |base, src, fuel| {
+            let mut steps = 0;
+            let result = execute_raw(&module, &mut Runtime::new(&module), 0,
+                vec![base, i64::MIN + 42, src], fuel, &mut steps, 0);
+            (result, steps)
+        };
+        for fuel in 0..12 {
+            let (result, steps) = run(0, 1_i64 << 32, fuel);
+            assert_eq!(result.unwrap_err().status, ExecutionStatus::BudgetExhausted);
+            assert_eq!(steps, fuel + 1);
+        }
+        let (result, steps) = run(0, 1_i64 << 32, 12);
+        assert_eq!(result.unwrap(), vec![i64::MIN + 42]);
+        assert_eq!(steps, 12);
+        for (base, src, expected) in [(65528, 0, 5), (0, 65528, 10)] {
+            let (result, steps) = run(base, src, 12);
+            assert_eq!(result.unwrap_err().status, ExecutionStatus::RuntimeFailure);
+            assert_eq!(steps, expected);
+        }
+    }
 
     #[test]
     fn signed_leb_roundtrips_integer_extremes() {
