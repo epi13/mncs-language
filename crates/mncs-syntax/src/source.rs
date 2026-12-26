@@ -698,6 +698,11 @@ pub enum AstExpr {
     ClockRead {
         span: SourceSpan,
     },
+    /// SHA-256 over concatenated byte pages (Profile 0.19).
+    Sha256Pages {
+        view: Box<AstExpr>,
+        span: SourceSpan,
+    },
     /// Verify-only SHA-256 digest `sha256_digest(view)` (Profile 0.8).
     /// Authority comes from the enclosing function's declarations
     /// (`effect sha256_digest` plus its capability), granted via
@@ -998,6 +1003,7 @@ impl AstExpr {
             | Self::HostRead { span, .. }
             | Self::ClockRead { span, .. }
             | Self::Sha256Digest { span, .. }
+            | Self::Sha256Pages { span, .. }
             | Self::StructuredEncode { span, .. }
             | Self::StructuredDigest { span, .. }
             | Self::ProcessRun { span, .. }
@@ -3556,6 +3562,28 @@ impl<'a> Parser<'a> {
                 );
                 None
             }
+            ("sha256_pages", 1) => {
+                if !profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19) {
+                    self.error(
+                        "MNP195",
+                        "sha256_pages requires source profile 0.19 or later",
+                        vec![TokenKind::RightParen],
+                    );
+                    return None;
+                }
+                Some(AstExpr::Sha256Pages {
+                    view: Box::new(arguments.into_iter().next()?),
+                    span,
+                })
+            }
+            ("sha256_pages", _) => {
+                self.error(
+                    "MNP195",
+                    "sha256_pages takes exactly one sequence of byte pages",
+                    vec![TokenKind::RightParen],
+                );
+                None
+            }
             ("sha256_digest", 1) => {
                 let mut iter = arguments.into_iter();
                 let (Some(view),) = (iter.next(),) else {
@@ -5670,6 +5698,7 @@ fn is_profile08_intrinsic(name: &str) -> bool {
             | "fs_sync_at"
             | "clock_read"
             | "sha256_digest"
+            | "sha256_pages"
             | "structured_encode"
             | "structured_digest"
             | "process_run"

@@ -3933,8 +3933,12 @@ fn execute_instruction(
                         &instruction.inputs,
                         values,
                         2,
-                        256,
-                        "identity extension policy",
+                        if operation == "structured_project" {
+                            1024
+                        } else {
+                            256
+                        },
+                        "structured read policy",
                     ) {
                         Ok(policy) => Some(policy),
                         Err(reason) => {
@@ -4551,20 +4555,20 @@ fn execute_instruction(
                     capability: capability.clone(),
                     provenance: Some("host-clock:wall".to_owned()),
                 });
-            } else if operation == "sha256_digest" {
-                let view = instruction
+            } else if operation == "sha256_digest" || operation == "sha256_pages" {
+                let Some(digest) = instruction
                     .inputs
                     .first()
-                    .and_then(|input| crate::execution::host_view_bytes(values.get(input)?));
-                let Some(view) = view else {
+                    .and_then(|id| values.get(id))
+                    .and_then(|v| crate::execution::digest_operand(v, operation == "sha256_pages"))
+                else {
                     result.fail(
                         ExecutionStatus::InvalidRequest,
                         instruction_identity(instruction),
-                        "sha256_digest requires one byte-view operand",
+                        format!("{operation} received an invalid byte sequence"),
                     );
                     return true;
                 };
-                let digest = crate::execution::sha256_digest_bytes(&view);
                 if let Some(output) = instruction.outputs.first() {
                     values.insert_ref(
                         &output.identity,

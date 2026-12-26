@@ -152,6 +152,13 @@
         "arity": 1,
         "capability_kind": "crypto_grant",
         "effect": "sha256_digest",
+        "introduced_profile": "0.19",
+        "name": "sha256_pages"
+      },
+      {
+        "arity": 1,
+        "capability_kind": "crypto_grant",
+        "effect": "sha256_digest",
         "introduced_profile": "0.8",
         "name": "sha256_digest"
       },
@@ -768,7 +775,7 @@
         "name": "vector"
       }
     ],
-    "inventory_identity": "sha256:9a50e80077bb0d23c9de01c00930f257ce45c1bf7e9c33303736ac7c5af3cf96",
+    "inventory_identity": "sha256:b0ddec90c873e4fe24a6212015d92d12b33d4c3aeba7d498181d7b177f134d06",
     "profiles": [
       {
         "features": [
@@ -1113,7 +1120,7 @@
       }
     ],
     "schema_version": "mncs.language-inventory/1",
-    "source_identity": "sha256:50bf475d2e501c6a9bd11821548068172f74b0af9ead3991106ab44bd1aa36e3",
+    "source_identity": "sha256:c0885c6dc69948553cf189f16b2473ac0f7a86bfe5dd9bcf6860563190ba03a6",
     "syntax_features": [
       "acyclic_calls",
       "atomic_artifact_publication",
@@ -1241,8 +1248,8 @@
       }
     ]
   },
-  "compiler_inventory_identity": "sha256:9a50e80077bb0d23c9de01c00930f257ce45c1bf7e9c33303736ac7c5af3cf96",
-  "content_identity": "sha256:c88441c6887ac63216cfa7e1d12d2371d52f8998a08654571de9e0e1922b44d6",
+  "compiler_inventory_identity": "sha256:b0ddec90c873e4fe24a6212015d92d12b33d4c3aeba7d498181d7b177f134d06",
+  "content_identity": "sha256:1b235dbf805450f749c82c220337b8613abc36324faad8e5d59edf8ec798af5e",
   "current_profile": "0.19",
   "examples": [
     {
@@ -10287,10 +10294,10 @@
   },
   "provenance": [
     {
-      "inventory_identity": "sha256:9a50e80077bb0d23c9de01c00930f257ce45c1bf7e9c33303736ac7c5af3cf96",
+      "inventory_identity": "sha256:b0ddec90c873e4fe24a6212015d92d12b33d4c3aeba7d498181d7b177f134d06",
       "kind": "compiler_language_inventory",
       "path": "compiler:language-inventory",
-      "source_identity": "sha256:50bf475d2e501c6a9bd11821548068172f74b0af9ead3991106ab44bd1aa36e3"
+      "source_identity": "sha256:c0885c6dc69948553cf189f16b2473ac0f7a86bfe5dd9bcf6860563190ba03a6"
     },
     {
       "kind": "canonical_example",

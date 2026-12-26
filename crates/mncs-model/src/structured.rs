@@ -142,6 +142,29 @@ fn scalar_projection(value: Option<&JsonValue>) -> Result<JsonValue, StructuredF
     Ok(serde_json::json!({"kind":kind,"text":text}))
 }
 
+// Page boundaries must not split UTF-8 scalars because each page travels
+// through the external byte-view representation as one JSON string.
+fn compact_json_pages(value: &JsonValue) -> Result<JsonValue, StructuredFail> {
+    let text = serde_json::to_string(value)
+        .map_err(|e| StructuredFail::invalid(format!("cannot project JSON: {e}")))?;
+    let mut pages = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        if pages.len() == 1024 {
+            return Err(StructuredFail::invalid(
+                "JSON projection exceeds page limit",
+            ));
+        }
+        let mut end = rest.len().min(4096);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        pages.push(JsonValue::String(rest[..end].to_owned()));
+        rest = &rest[end..];
+    }
+    Ok(JsonValue::Array(pages))
+}
+
 fn projection_flag(rule: &JsonValue, name: &str) -> bool {
     rule.as_object().is_some_and(|fields| {
         fields.len() == 1 && fields.get(name).and_then(JsonValue::as_bool) == Some(true)
@@ -178,6 +201,20 @@ fn project_at(
             if let Some(original) = fields.remove(source) {
                 fields.insert(key.to_owned(), original);
             }
+        } else if projection_flag(rule, "json_pages")
+            || projection_flag(rule, "nullable_json_pages")
+        {
+            let item = match fields.get(key) {
+                Some(item) => item,
+                None if projection_flag(rule, "nullable_json_pages") => &JsonValue::Null,
+                None => {
+                    return Err(StructuredFail::invalid(
+                        "required JSON projection is missing",
+                    ))
+                }
+            };
+            let pages = compact_json_pages(item)?;
+            fields.insert(key.to_owned(), pages);
         } else if projection_flag(rule, "scalar") {
             let scalar = scalar_projection(fields.get(key))?;
             fields.insert(key.to_owned(), scalar);
@@ -193,7 +230,7 @@ fn project_at(
 }
 
 fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), StructuredFail> {
-    if policy.len() > 256 {
+    if policy.len() > 1024 {
         return Err(StructuredFail::invalid("projection policy too large"));
     }
     let rules: std::collections::BTreeMap<String, JsonValue> = serde_json::from_slice(policy)
@@ -212,6 +249,8 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
                 || rule.is_number()
                 || rule.is_boolean()
                 || rule.as_object().is_some_and(Map::is_empty)
+                || projection_flag(&rule, "json_pages")
+                || projection_flag(&rule, "nullable_json_pages")
                 || projection_flag(&rule, "scalar")
                 || projection_flag(&rule, "object"))
         {
@@ -2159,6 +2198,22 @@ mod tests {
     }
 
     #[test]
+    fn compact_pages_preserve_json_and_utf8_boundaries() {
+        let text = format!("{}東京", "a".repeat(4094));
+        let mut doc = serde_json::json!({"rows":[{"id":text}],"object":{"z":true,"a":42}});
+        apply_projection(&mut doc,br#"{"rows.*.id":{"json_pages":true},"object":{"json_pages":true},"absent":{"nullable_json_pages":true}}"#).unwrap();
+        assert_eq!(doc["object"], serde_json::json!([r#"{"a":42,"z":true}"#]));
+        assert_eq!(doc["absent"], serde_json::json!(["null"]));
+        let id = doc["rows"][0]["id"].as_array().unwrap();
+        assert_eq!(id.len(), 2);
+        assert_eq!(
+            id.iter().map(|s| s.as_str().unwrap()).collect::<String>(),
+            serde_json::to_string(&text).unwrap()
+        );
+        assert!(apply_projection(&mut doc, br#"{"missing":{"json_pages":true}}"#).is_err());
+    }
+
+    #[test]
     fn projection_validates_aliases_and_defaults_array_elements() {
         let mut input = serde_json::json!({"rows":[{},{"pos":null},{"pos":{"line":9}}]});
         apply_projection(&mut input, br#"{"rows.*.pos.line":0,"rows.*.pos":{}}"#).unwrap();
@@ -2176,6 +2231,6 @@ mod tests {
             let mut document = serde_json::json!({"rows":[],"other":1});
             assert!(apply_projection(&mut document, policy.as_bytes()).is_err());
         }
-        assert!(apply_projection(&mut input, &[32; 257]).is_err());
+        assert!(apply_projection(&mut input, &[32; 1025]).is_err());
     }
 }

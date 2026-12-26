@@ -5247,7 +5247,9 @@ fn calls_in_expr(expr: &AstExpr, calls: &mut BTreeSet<String>) {
         AstExpr::SequenceRepeat { element, .. } => {
             calls_in_expr(element, calls);
         }
-        AstExpr::Sha256Digest { view, .. } => calls_in_expr(view, calls),
+        AstExpr::Sha256Digest { view, .. } | AstExpr::Sha256Pages { view, .. } => {
+            calls_in_expr(view, calls)
+        }
         AstExpr::StructuredEncode { value, .. } => calls_in_expr(value, calls),
         AstExpr::StructuredDigest { value, .. } => calls_in_expr(value, calls),
         AstExpr::ProcessRun { request, .. } => calls_in_expr(request, calls),
@@ -7940,20 +7942,30 @@ impl<'a> BodyBuilder<'a> {
     fn elaborate_sha256_digest(
         &mut self,
         view: &AstExpr,
+        paged: bool,
         span: SourceSpan,
         expected: Option<&BodyType>,
         env: &mut BindingEnv,
         diagnostics: &mut Vec<SourceDiagnostic>,
     ) -> Option<ResolvedBinding> {
+        let operation = if paged {
+            "sha256_pages"
+        } else {
+            "sha256_digest"
+        };
         let result_ty = BodyType::Sequence {
             element: Box::new(BodyType::Byte),
-            bound: mncs_model::SequenceBound::UpTo(64),
+            bound: if paged {
+                mncs_model::SequenceBound::Exact(32)
+            } else {
+                mncs_model::SequenceBound::UpTo(64)
+            },
         };
         if expected.is_some_and(|expected| expected != &result_ty) {
             diagnostics.push(elaboration_diagnostic(
                 "MNE243",
                 format!(
-                    "sha256_digest produces {} which does not satisfy the required type",
+                    "{operation} produces {} which does not satisfy the required type",
                     result_ty.semantic_name()
                 ),
                 span,
@@ -7962,14 +7974,17 @@ impl<'a> BodyBuilder<'a> {
         }
         let capability =
             self.check_host_authority("sha256_digest", "MNE241", "MNE242", span, diagnostics)?;
-        let operand =
-            self.elaborate_crypto_view(view, "sha256_digest", "MNE243", env, diagnostics)?;
+        let operand = if paged {
+            self.elaborate_capture_pages(view, env, diagnostics)?
+        } else {
+            self.elaborate_crypto_view(view, "sha256_digest", "MNE243", env, diagnostics)?
+        };
         let id = self.new_value("sha256");
         self.push_operation(BodyOperation {
             id: id.clone(),
             kind: BodyOperationKind::HostCall {
                 capability,
-                operation: "sha256_digest".to_owned(),
+                operation: operation.to_owned(),
             },
             operands: vec![operand.id.clone()],
             results: vec![BodyValue {
@@ -8084,7 +8099,7 @@ impl<'a> BodyBuilder<'a> {
         let policy_binding = self.elaborate_structured_view(
             projection,
             "structured_project projection policy",
-            256,
+            1024,
             "MNE300",
             env,
             diagnostics,
@@ -11006,7 +11021,10 @@ impl<'a> BodyBuilder<'a> {
             } => self.elaborate_fs_rename_at((entry, new_name), *span, expected, env, diagnostics),
             AstExpr::ClockRead { span } => self.elaborate_clock_read(*span, expected, diagnostics),
             AstExpr::Sha256Digest { view, span } => {
-                self.elaborate_sha256_digest(view, *span, expected, env, diagnostics)
+                self.elaborate_sha256_digest(view, false, *span, expected, env, diagnostics)
+            }
+            AstExpr::Sha256Pages { view, span } => {
+                self.elaborate_sha256_digest(view, true, *span, expected, env, diagnostics)
             }
             AstExpr::StructuredEncode { value, span } => {
                 self.elaborate_structured_encode(value, *span, expected, env, diagnostics)

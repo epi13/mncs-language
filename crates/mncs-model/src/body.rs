@@ -1119,7 +1119,7 @@ pub enum BodyOperationKind {
 pub fn host_call_effect_kind(operation: &str) -> &'static str {
     match operation {
         "clock_read" => "clock_read",
-        "sha256_digest" => "sha256_digest",
+        "sha256_digest" | "sha256_pages" => "sha256_digest",
         "structured_project" => "structured_read",
         "structured_encode" => "structured_write",
         "structured_digest" => "structured_digest",
@@ -1150,10 +1150,10 @@ pub fn host_call_arity(operation: &str) -> Option<usize> {
         "blob_read" | "blob_read_page" | "clock_read" | "fs_list_count" | "fs_generation" => {
             Some(0)
         }
-        "sha256_digest" | "structured_digest" | "process_run" | "process_start"
-        | "process_observe" | "process_cancel" | "process_reap" | "blob_append"
-        | "fs_entry_name_at" | "fs_entry_kind_at" | "fs_entry_size_at" | "fs_entry_mtime_at"
-        | "fs_mkdir" | "fs_delete_at" | "fs_sync_at" => Some(1),
+        "sha256_pages" | "sha256_digest" | "structured_digest" | "process_run"
+        | "process_start" | "process_observe" | "process_cancel" | "process_reap"
+        | "blob_append" | "fs_entry_name_at" | "fs_entry_kind_at" | "fs_entry_size_at"
+        | "fs_entry_mtime_at" | "fs_mkdir" | "fs_delete_at" | "fs_sync_at" => Some(1),
         "fs_list_files" | "fs_create_file" | "fs_append_bytes_at" | "fs_rename_at"
         | "structured_read" | "structured_decode" => Some(2),
         "structured_project" => Some(3),

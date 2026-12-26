@@ -910,6 +910,36 @@ pub(crate) fn sha256_digest_bytes(view: &[u8]) -> [u8; 32] {
     Sha256::digest(view).into()
 }
 
+/// Validate each page independently and feed the existing SHA-256 provider
+/// without building a second contiguous copy of the full input.
+pub(crate) fn digest_operand(value: &ExecutionValue, paged: bool) -> Option<[u8; 32]> {
+    if !paged {
+        return Some(sha256_digest_bytes(&host_view_bytes(value)?));
+    }
+    let ExecutionValue::Sequence { values: pages } = value else {
+        return None;
+    };
+    if pages.len() > 1024 {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    let mut bytes = [0u8; 4096];
+    for page in pages.iter() {
+        let ExecutionValue::Sequence { values } = page else {
+            return None;
+        };
+        let live = bytes.get_mut(..values.len())?;
+        for (dest, element) in live.iter_mut().zip(values.iter()) {
+            let ExecutionValue::Byte { value } = element else {
+                return None;
+            };
+            *dest = u8::try_from(*value).ok()?;
+        }
+        digest.update(live);
+    }
+    Some(digest.finalize().into())
+}
+
 /// Whether a host operation mutates the external world (as opposed to a
 /// read or pure observation whose replay is side-effect free). This is the
 /// single predicate classifying mutating effects: validation layers may
@@ -6868,8 +6898,12 @@ fn execute_operation(
                         operation,
                         &values,
                         2,
-                        256,
-                        "identity extension policy",
+                        if operation_id == "structured_project" {
+                            1024
+                        } else {
+                            256
+                        },
+                        "structured read policy",
                     ) {
                         Ok(policy) => Some(policy),
                         Err(reason) => {
@@ -7462,16 +7496,22 @@ fn execute_operation(
                     capability: capability.clone(),
                     provenance: Some("host-clock:wall".to_owned()),
                 });
-            } else if operation_id == "sha256_digest" {
-                let Some(view) = host_view_operand(operation, values, 0) else {
+            } else if operation_id == "sha256_digest" || operation_id == "sha256_pages" {
+                let Some(digest) = operation
+                    .operands
+                    .first()
+                    .and_then(|id| values.get(id))
+                    .and_then(|v| {
+                        crate::execution::digest_operand(v, operation_id == "sha256_pages")
+                    })
+                else {
                     result.fail(
                         ExecutionStatus::InvalidRequest,
                         Some(identity.clone()),
-                        "sha256_digest requires one byte-view operand".to_owned(),
+                        format!("{operation_id} received an invalid byte sequence"),
                     );
                     return Some(result.clone());
                 };
-                let digest = sha256_digest_bytes(&view);
                 values.insert(
                     operation.results[0].id.clone(),
                     ExecutionValue::Sequence {

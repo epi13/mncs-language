@@ -344,6 +344,7 @@ fn compiler_operations() -> Vec<CompilerOperation> {
         ),
         ("host_write", 1, "host_write", "write_grant", "0.12"),
         ("clock_read", 0, "clock_read", "clock_grant", "0.8"),
+        ("sha256_pages", 1, "sha256_digest", "crypto_grant", "0.19"),
         ("sha256_digest", 1, "sha256_digest", "crypto_grant", "0.8"),
         (
             "structured_digest",

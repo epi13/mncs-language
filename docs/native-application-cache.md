@@ -140,7 +140,7 @@ when no other argument establishes the capacity.
 
 `structured_project(path, schema, policy)` requires structured read authority.
 It checks the external schema before projecting into the expected type.
-The policy is a JSON object of up to 256 bytes. Dot-separated keys name
+The policy is a JSON object of up to 1024 bytes. Dot-separated keys name
 fields and `*` visits each array element. String rules rename a sibling,
 rejecting conflicting names. Numbers, booleans and empty objects supply
 missing or null fields. Parent defaults apply before child defaults.
@@ -167,3 +167,13 @@ JSON with a final newline in up to 1024 pages of 4096 bytes. It writes no file.
 An entry may return a record named `PagedApplicationExit` with this page
 sequence as stdout, i64 exit_code and up to 1024 bytes of stderr. The CLI
 concatenates pages in order. Flat ApplicationExit limits remain unchanged.
+
+### JSON page projections
+
+In Profile 0.19 a field policy of `{"json_pages":true}` emits compact JSON
+with sorted object keys and UTF-8 strings into up to 1024 pages of at most
+4096 bytes each. Pages end on character boundaries. Concatenate them without
+separators to recover the JSON encoding. An explicit null emits `null`.
+Missing fields fail unless the field uses `{"nullable_json_pages":true}`,
+which encodes a missing field as `null`. The structured document limits
+still apply. Use `sha256_pages` to digest the resulting byte stream.

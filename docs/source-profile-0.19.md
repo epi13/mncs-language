@@ -104,3 +104,12 @@ alone leaves the destination untouched.
 
 Profile 0.19 also accepts `module` as a field name in record declarations,
 literals and projections so wire records can name a qualified target.
+
+### Paged SHA-256
+
+`sha256_pages(pages)` accepts up to 1024 ordered byte sequences of up to
+4096 bytes each and returns the same 32 bytes as hashing their concatenation.
+Empty pages contribute no bytes. The operation requires the existing
+`sha256_digest` grant. Both execution engines stream the pages in order.
+
+For structured input, see the JSON page rules in [native applications](native-application-cache.md).
