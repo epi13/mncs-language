@@ -23,7 +23,16 @@ descriptors from temporary working directories can share a stable cache with
 
 Applications can request host effects only through explicit launcher grants.
 `--grant-read capability=path` copies one file into the call as a bounded
-snapshot and retains the existing 64-byte limit. `--grant-time capability`
+snapshot and retains the existing 64-byte limit. For Profile 0.19, use
+`--grant-read-page capability=path` with an explicit
+`let page: [byte; up_to 4096] = host_read();` to read one file of at most
+4096 bytes. The compiler emits `blob_read_page` for that type. Both body
+and SSA execution refuse oversized grants. The launcher reads at most one
+byte past the selected bound and rejects overflow without truncation.
+An inferred read still selects the original 64-byte operation. Page grants
+have distinct application cache identities.
+
+`--grant-time capability`
 authorizes `clock_read()` for that capability; the effect observes the host
 wall clock in epoch milliseconds. Both grant forms are checked against the
 descriptor's `required_capabilities`, passed to each fresh call, and included

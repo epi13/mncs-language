@@ -2267,7 +2267,9 @@ fn merge_imported_declarations(
         context.record_types_by_name.clear();
         let mut finite_name_counts = std::collections::HashMap::<&str, usize>::new();
         for imported in &context.imported_finite_types {
-            *finite_name_counts.entry(imported.name.as_str()).or_default() += 1;
+            *finite_name_counts
+                .entry(imported.name.as_str())
+                .or_default() += 1;
         }
         for imported in &context.imported_finite_types {
             if context.finite_type_names.contains(&imported.name) {
@@ -2281,7 +2283,9 @@ fn merge_imported_declarations(
         }
         let mut record_name_counts = std::collections::HashMap::<&str, usize>::new();
         for imported in &context.imported_record_types {
-            *record_name_counts.entry(imported.name.as_str()).or_default() += 1;
+            *record_name_counts
+                .entry(imported.name.as_str())
+                .or_default() += 1;
         }
         for imported in &context.imported_record_types {
             if context.record_type_names.contains(&imported.name) {
@@ -2383,7 +2387,8 @@ struct ImportedModuleTypeLookup<'a> {
     record_by_identity: std::collections::HashMap<&'a str, &'a RecordType>,
     finite_by_name: std::collections::HashMap<&'a str, &'a FiniteType>,
     record_by_name: std::collections::HashMap<&'a str, &'a RecordType>,
-    sequence_maps: std::cell::OnceCell<(BTreeMap<String, FiniteType>, BTreeMap<String, RecordType>)>,
+    sequence_maps:
+        std::cell::OnceCell<(BTreeMap<String, FiniteType>, BTreeMap<String, RecordType>)>,
 }
 
 impl<'a> ImportedModuleTypeLookup<'a> {
@@ -7403,7 +7408,7 @@ impl<'a> BodyBuilder<'a> {
 
     /// Authority comes entirely from the enclosing function's
     /// declarations: exactly one `host_read` effect plus its authorizing
-    /// capability. The value (a `[byte; up_to 64]` view) is realized by the
+    /// capability. The bounded byte view is realized by the
     /// executor from an explicit grant for that capability; there is no
     /// ambient source and no argument that could smuggle one in.
     fn elaborate_host_read(
@@ -7412,9 +7417,19 @@ impl<'a> BodyBuilder<'a> {
         expected: Option<&BodyType>,
         diagnostics: &mut Vec<SourceDiagnostic>,
     ) -> Option<ResolvedBinding> {
+        // An explicit page type opts into the larger operation. Inference
+        // and old source profiles keep the original 64-byte contract.
+        let page = self.profile_at_least("0.19")
+            && matches!(
+                expected,
+                Some(BodyType::Sequence {
+                    bound: mncs_model::SequenceBound::UpTo(4096),
+                    ..
+                })
+            );
         let result_ty = BodyType::Sequence {
             element: Box::new(BodyType::Byte),
-            bound: mncs_model::SequenceBound::UpTo(64),
+            bound: mncs_model::SequenceBound::UpTo(if page { 4096 } else { 64 }),
         };
         if expected.is_some_and(|expected| expected != &result_ty) {
             diagnostics.push(elaboration_diagnostic(
@@ -7434,7 +7449,7 @@ impl<'a> BodyBuilder<'a> {
             id: id.clone(),
             kind: BodyOperationKind::HostCall {
                 capability,
-                operation: "blob_read".to_owned(),
+                operation: if page { "blob_read_page" } else { "blob_read" }.to_owned(),
             },
             operands: Vec::new(),
             results: vec![BodyValue {

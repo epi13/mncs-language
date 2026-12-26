@@ -209,3 +209,45 @@ fn run_app_rejects_missing_or_malformed_wall_clock_grants() {
         String::from_utf8_lossy(&malformed.stderr).contains("--grant-time requires a capability")
     );
 }
+
+#[test]
+fn page_reads_require_an_explicit_view_and_refuse_overflow() {
+    let tmp = TemporaryDirectory::new();
+    let path = tmp.path().join("page");
+    let grant = format!("note_reader={}", path.display());
+    let page = host_read_application()
+        .replace("up_to 64", "up_to 4096")
+        .replace("return app.success(bytes);", "if bytes.len == 4096 && bytes[4095] == 255 { return app.success([]); } return app.failure([], 1);");
+    let descriptor = application_descriptor(
+        tmp.path(),
+        "test.native_application_host_read",
+        "test.native_application_host_read",
+        &page,
+        &["note_reader"],
+    );
+    std::fs::write(&path, [255u8; 4096]).unwrap();
+    let args = ["--grant-read-page".to_owned(), grant.clone()];
+    let result = run_application(&descriptor, &args);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        run_application(&descriptor, &["--grant-read".to_owned(), grant])
+            .status
+            .code(),
+        Some(2)
+    );
+    std::fs::write(&path, [0u8; 4097]).unwrap();
+    assert_eq!(run_application(&descriptor, &args).status.code(), Some(2));
+    std::fs::write(&path, [0u8; 65]).unwrap();
+    let legacy = application_descriptor(
+        tmp.path(),
+        "test.native_application_host_read",
+        "test.native_application_host_read",
+        host_read_application(),
+        &["note_reader"],
+    );
+    assert!(!run_application(&legacy, &args).status.success());
+}

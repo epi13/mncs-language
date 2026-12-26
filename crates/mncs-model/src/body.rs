@@ -1141,7 +1141,9 @@ pub fn host_call_effect_kind(operation: &str) -> &'static str {
 /// hold views is the executors' [`fs_view_positions`](crate::fs_resource::fs_view_positions) table.
 pub fn host_call_arity(operation: &str) -> Option<usize> {
     match operation {
-        "blob_read" | "clock_read" | "fs_list_count" | "fs_generation" => Some(0),
+        "blob_read" | "blob_read_page" | "clock_read" | "fs_list_count" | "fs_generation" => {
+            Some(0)
+        }
         "sha256_digest" | "structured_digest" | "process_run" | "process_start"
         | "process_observe" | "process_cancel" | "process_reap" | "blob_append"
         | "fs_entry_name_at" | "fs_entry_kind_at" | "fs_entry_size_at" | "fs_entry_mtime_at"

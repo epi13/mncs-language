@@ -763,6 +763,15 @@ pub struct HostGrant {
 
 /// Maximum bytes in one host grant: the executor ABI's sequence bound.
 pub const HOST_GRANT_MAX_BYTES: usize = 64;
+pub const HOST_READ_PAGE_BYTES: usize = 4096;
+
+pub(crate) fn host_grant_limit(operation: &str) -> usize {
+    if operation == "blob_read_page" {
+        HOST_READ_PAGE_BYTES
+    } else {
+        HOST_GRANT_MAX_BYTES
+    }
+}
 
 /// Wall-clock epoch milliseconds observed from the host
 /// (HARNESS-PRESSURE-005). `None` when the host clock is unavailable;
@@ -6477,13 +6486,14 @@ fn execute_operation(
                 };
                 grant
             };
-            if grant.bytes.len() > HOST_GRANT_MAX_BYTES {
+            let limit = host_grant_limit(operation_id);
+            if grant.bytes.len() > limit {
                 result.fail(
                     ExecutionStatus::InvalidRequest,
                     Some(identity.clone()),
                     format!(
                         "host grant for capability {capability:?} exceeds the {}-byte bound",
-                        HOST_GRANT_MAX_BYTES
+                        limit
                     ),
                 );
                 return Some(result.clone());

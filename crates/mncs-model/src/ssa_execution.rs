@@ -3541,13 +3541,14 @@ fn execute_instruction(
                 };
                 grant
             };
-            if grant.bytes.len() > crate::execution::HOST_GRANT_MAX_BYTES {
+            let limit = crate::execution::host_grant_limit(operation);
+            if grant.bytes.len() > limit {
                 result.fail(
                     ExecutionStatus::InvalidRequest,
                     instruction_identity(instruction),
                     format!(
                         "host grant for capability {capability:?} exceeds the {}-byte bound",
-                        crate::execution::HOST_GRANT_MAX_BYTES
+                        limit
                     ),
                 );
                 return true;

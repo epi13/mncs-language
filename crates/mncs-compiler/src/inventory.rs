@@ -327,6 +327,13 @@ fn public_intrinsics() -> Vec<InventoryIntrinsic> {
 fn compiler_operations() -> Vec<CompilerOperation> {
     let definitions = [
         ("blob_read", 0, "host_read", "write_grant", "0.8"),
+        (
+            "blob_read_page",
+            0,
+            "host_read",
+            "declared_effect_capability",
+            "0.19",
+        ),
         ("blob_append", 1, "host_write", "write_grant", "0.12"),
         (
             "host_read",

@@ -636,6 +636,7 @@ struct NativeApplicationOptions {
     application_arguments: Vec<String>,
     libraries: Vec<PathBuf>,
     read_grants: Vec<(String, String)>,
+    page_grants: Vec<(String, String)>,
     time_grants: Vec<String>,
     process_grants: Vec<(String, String)>,
     structured_grants: Vec<String>,
@@ -702,18 +703,21 @@ where
                 Ok(_) => return native_application_usage("--library requires a non-empty path"),
                 Err(code) => return code,
             },
-            "--grant-read" => {
-                let value = match next(&mut index, "--grant-read") {
+            "--grant-read" | "--grant-read-page" => {
+                let value = match next(&mut index, argument) {
                     Ok(value) => value,
                     Err(code) => return code,
                 };
                 match value.split_once('=') {
                     Some((capability, path)) if !capability.is_empty() && !path.is_empty() => {
-                        options
-                            .read_grants
-                            .push((capability.to_owned(), path.to_owned()));
+                        let grants = if argument == "--grant-read-page" {
+                            &mut options.page_grants
+                        } else {
+                            &mut options.read_grants
+                        };
+                        grants.push((capability.to_owned(), path.to_owned()));
                     }
-                    _ => return native_application_usage("--grant-read requires capability=path"),
+                    _ => return native_application_usage("read grant requires capability=path"),
                 }
             }
             "--grant-time" => {
@@ -842,7 +846,7 @@ where
 fn native_application_usage(message: &str) -> ExitCode {
     eprintln!("error: {message}");
     eprintln!(
-        "usage: mncs run-app DESCRIPTOR [--cache-dir PATH|--no-cache] [--library ROOT ...] [--grant-read capability=path] [--grant-time capability] [--admit-provider DESCRIPTOR --grant-provider capability=locator ...] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [--interface-identity ID] [-- APP_ARG ...]"
+        "usage: mncs run-app DESCRIPTOR [--cache-dir PATH|--no-cache] [--library ROOT ...] [--grant-read capability=path] [--grant-read-page capability=path] [--grant-time capability] [--admit-provider DESCRIPTOR --grant-provider capability=locator ...] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [--interface-identity ID] [-- APP_ARG ...]"
     );
     ExitCode::from(2)
 }
@@ -1130,6 +1134,7 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
     let granted_capabilities = options
         .read_grants
         .iter()
+        .chain(&options.page_grants)
         .map(|(capability, _)| capability.as_str())
         .chain(options.time_grants.iter().map(String::as_str))
         .chain(
@@ -1163,10 +1168,14 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
         );
         return ExitCode::from(2);
     }
-    let host_read_grants = match load_host_grants(&options.read_grants) {
+    let mut host_read_grants = match load_host_grants(&options.read_grants) {
         Ok(grants) => grants,
         Err(code) => return code,
     };
+    match load_bounded_grants(&options.page_grants, mncs_model::HOST_READ_PAGE_BYTES) {
+        Ok(pages) => host_read_grants.extend(pages),
+        Err(code) => return code,
+    }
     let descriptor_dir = descriptor_path.parent().unwrap_or_else(|| Path::new("."));
     let source_path = descriptor_relative(descriptor_dir, &descriptor.source);
     let source_path_text = source_path.to_string_lossy().into_owned();
@@ -1918,6 +1927,8 @@ fn native_call_grant_identity(options: &NativeCallOptions) -> String {
 fn native_grant_identity(options: &NativeApplicationOptions) -> String {
     let mut reads = options.read_grants.clone();
     reads.sort();
+    let mut pages = options.page_grants.clone();
+    pages.sort();
     let mut time = options.time_grants.clone();
     time.sort();
     let mut process = options.process_grants.clone();
@@ -1943,7 +1954,12 @@ fn native_grant_identity(options: &NativeApplicationOptions) -> String {
     let material = (
         reads, time, process, structured, filesystem, providers, admitted,
     );
-    let bytes = serde_json::to_vec(&material).unwrap_or_default();
+    let bytes = if pages.is_empty() {
+        serde_json::to_vec(&material)
+    } else {
+        serde_json::to_vec(&(material, pages))
+    }
+    .unwrap_or_default();
     format!("sha256:{}", mncs_model::sha256_hex(&bytes))
 }
 
@@ -4628,20 +4644,30 @@ fn extend_with_named_grants(
 /// hard errors: a grant that cannot be stated exactly is refused, never
 /// truncated or skipped.
 fn load_host_grants(grants: &[(String, String)]) -> Result<Vec<HostGrant>, ExitCode> {
+    load_bounded_grants(grants, mncs_model::HOST_GRANT_MAX_BYTES)
+}
+
+fn load_bounded_grants(
+    grants: &[(String, String)],
+    limit: usize,
+) -> Result<Vec<HostGrant>, ExitCode> {
+    use std::io::Read;
     let mut loaded = Vec::new();
     for (capability, path) in grants {
-        let bytes = match fs::read(path) {
+        let bytes = match fs::File::open(path).and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }) {
             Ok(bytes) => bytes,
             Err(error) => {
                 eprintln!("error: unable to read grant file {path:?} for capability {capability:?}: {error}");
                 return Err(ExitCode::from(2));
             }
         };
-        if bytes.len() > mncs_model::HOST_GRANT_MAX_BYTES {
+        if bytes.len() > limit {
             eprintln!(
-                "error: grant file {path:?} for capability {capability:?} is {} bytes, beyond the {}-byte bound; refusing",
-                bytes.len(),
-                mncs_model::HOST_GRANT_MAX_BYTES
+                "error: grant file {path:?} for capability {capability:?} is beyond the {limit}-byte bound; refusing"
             );
             return Err(ExitCode::from(2));
         }
