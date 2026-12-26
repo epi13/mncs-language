@@ -25,6 +25,9 @@ pub const STRUCTURED_ARTIFACT_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const STRUCTURED_MAX_DEPTH: usize = 64;
 /// Maximum decoded JSON values in one artifact.
 pub const STRUCTURED_MAX_NODES: usize = 32 * 1024;
+/// Captured process documents can contain large opaque subtrees (e.g. VM
+/// artifacts). Only decode/publish accept this budget, never typed file reads.
+const CAPTURE_MAX_NODES: usize = 128 * 1024;
 /// Maximum members in one decoded object or array.
 pub const STRUCTURED_MAX_COLLECTION: usize = 8192;
 /// Maximum bytes in one decoded JSON string.
@@ -658,7 +661,7 @@ fn capture_json(pages: Option<&ExecutionValue>) -> Result<JsonValue, String> {
     }
     let json: JsonValue =
         serde_json::from_slice(&bytes).map_err(|err| format!("invalid captured JSON: {err}"))?;
-    enforce_json_bounds(&json).map_err(|err| format!("{err:?}"))?;
+    check_json_bounds(&json, CAPTURE_MAX_NODES).map_err(|err| format!("{err:?}"))?;
     Ok(json)
 }
 
@@ -793,11 +796,20 @@ fn decode_document(
 }
 
 fn enforce_json_bounds(value: &JsonValue) -> Result<(), StructuredFail> {
-    fn walk(value: &JsonValue, depth: usize, nodes: &mut usize) -> Result<(), StructuredFail> {
+    check_json_bounds(value, STRUCTURED_MAX_NODES)
+}
+
+fn check_json_bounds(value: &JsonValue, limit: usize) -> Result<(), StructuredFail> {
+    fn walk(
+        value: &JsonValue,
+        depth: usize,
+        nodes: &mut usize,
+        limit: usize,
+    ) -> Result<(), StructuredFail> {
         *nodes = nodes.saturating_add(1);
-        if *nodes > STRUCTURED_MAX_NODES {
+        if *nodes > limit {
             return Err(StructuredFail::invalid(format!(
-                "structured artifact exceeds the {STRUCTURED_MAX_NODES}-node bound"
+                "structured artifact exceeds the {limit}-node bound"
             )));
         }
         if depth > STRUCTURED_MAX_DEPTH {
@@ -813,7 +825,7 @@ fn enforce_json_bounds(value: &JsonValue) -> Result<(), StructuredFail> {
                     )));
                 }
                 for item in items {
-                    walk(item, depth + 1, nodes)?;
+                    walk(item, depth + 1, nodes, limit)?;
                 }
             }
             JsonValue::Object(fields) => {
@@ -828,7 +840,7 @@ fn enforce_json_bounds(value: &JsonValue) -> Result<(), StructuredFail> {
                             "structured artifact object key exceeds the string bound",
                         ));
                     }
-                    walk(item, depth + 1, nodes)?;
+                    walk(item, depth + 1, nodes, limit)?;
                 }
             }
             JsonValue::String(text) if text.len() > STRUCTURED_MAX_STRING_BYTES => {
@@ -840,7 +852,7 @@ fn enforce_json_bounds(value: &JsonValue) -> Result<(), StructuredFail> {
         }
         Ok(())
     }
-    walk(value, 0, &mut 0)
+    walk(value, 0, &mut 0, limit)
 }
 
 fn decode_typed_value(
@@ -1730,6 +1742,27 @@ mod tests {
             serde_json::from_slice::<JsonValue>(bytes).unwrap()["nested"]
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn captured_documents_have_an_independent_node_limit() {
+        // Each inner array consumes 4096 nodes including its container.
+        let block = JsonValue::Array(vec![JsonValue::Null; 4095]);
+        let mut groups = vec![block; 31];
+        groups.push(JsonValue::Array(vec![JsonValue::Null; 4094]));
+        let mut doc = JsonValue::Array(groups);
+        assert!(enforce_json_bounds(&doc).is_err());
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let pages = crate::execution::process_capture_pages(&bytes);
+        assert_eq!(capture_json(Some(&pages)).unwrap(), doc);
+        doc.as_array_mut().unwrap().push(JsonValue::Null);
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let pages = crate::execution::process_capture_pages(&bytes);
+        assert!(capture_json(Some(&pages))
+            .unwrap_err()
+            .contains("131072-node"));
+        let wide = JsonValue::Array(vec![JsonValue::Null; STRUCTURED_MAX_COLLECTION + 1]);
+        assert!(check_json_bounds(&wide, CAPTURE_MAX_NODES).is_err());
     }
 
     #[test]

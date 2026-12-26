@@ -177,3 +177,10 @@ separators to recover the JSON encoding. An explicit null emits `null`.
 Missing fields fail unless the field uses `{"nullable_json_pages":true}`,
 which encodes a missing field as `null`. The structured document limits
 still apply. Use `sha256_pages` to digest the resulting byte stream.
+
+Captured JSON for `structured_decode` and `structured_publish` can contain
+up to 131,072 values across the entire document, including unselected
+subtrees. This accommodates compiler responses with embedded VM artifacts.
+Typed file reads and `structured_encode` retain the 32,768-value limit.
+Both paths retain the 4 MiB, depth 64, 8192-item collection and 1 MiB
+string limits. A published document can exceed the typed file read limit.
