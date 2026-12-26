@@ -191,6 +191,11 @@ concatenates pages in order. Flat ApplicationExit limits remain unchanged.
 
 ### JSON page projections
 
+For identity projections, `{"object_pages":{"omit":["id"],"omit_prefixes":["_"]}}`
+requires an object and emits compact JSON pages without its immediate
+`id` member or immediate keys beginning with `_`. Nested keys remain intact.
+Specify either or both lists. Each item must be a nonempty string.
+
 In Profile 0.19 a field policy of `{"json_pages":true}` emits compact JSON
 with sorted object keys and UTF-8 strings into up to 1024 pages of at most
 4096 bytes each. Pages end on character boundaries. Concatenate them without

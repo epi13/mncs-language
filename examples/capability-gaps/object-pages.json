@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.structured/object-pages",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "9510387f715994b0b2fd11186bfbdff9d624dde2",
+  "source_artifact": "sha256:6b0771a70a8ca67e6cf7a48465f6b8533e7f73b70f6c3405516c925a8cadb23d",
+  "source_location": "<local-path>/family_contract.py",
+  "requested_semantics": "Encode a JSON object as compact pages after omitting designated immediate keys and prefixes.",
+  "obstruction": "runtime",
+  "active_profile": "0.19",
+  "backends": [
+    "body",
+    "ssa"
+  ],
+  "closest_supported_semantics": "json_pages encodes every field. Enumerating known fields loses unknown identity-bearing extensions.",
+  "reproducer": "Project a verification plan excluding plan_id, presentation_extension, diagnostic_annotations and top-level keys beginning with underscore.",
+  "protected_properties": [
+    "Retain nested names and unknown extension keys",
+    "Preserve sorted UTF-8 JSON bytes and structured read authority"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Body and SSA agree on filtered pages",
+    "Reject malformed exclusions and absent or non-object values"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "No filtered object page policy before this change"
+  ],
+  "identity": "mncs:0.2:capability-gap:4f5f14db5dd67c2c3bae39c2488b22a07e9fd3b6968cd5096df246acb06cbcad"
+}

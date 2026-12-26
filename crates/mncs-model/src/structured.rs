@@ -323,6 +323,32 @@ fn projection_flag(rule: &JsonValue, name: &str) -> bool {
     })
 }
 
+// Filter only immediate members, before applying the ordinary JSON page
+// encoder. Nested objects and unrecognized extension keys remain intact.
+fn object_pages_rule(rule: &JsonValue) -> Option<(Vec<&str>, Vec<&str>)> {
+    let outer = rule.as_object()?;
+    let spec = outer.get("object_pages")?.as_object()?;
+    if outer.len() != 1
+        || spec.is_empty()
+        || spec
+            .keys()
+            .any(|key| !matches!(key.as_str(), "omit" | "omit_prefixes"))
+    {
+        return None;
+    }
+    fn names<'a>(spec: &'a Map<String, JsonValue>, key: &str) -> Option<Vec<&'a str>> {
+        let Some(items) = spec.get(key) else {
+            return Some(Vec::new());
+        };
+        items
+            .as_array()?
+            .iter()
+            .map(|item| item.as_str().filter(|s| !s.is_empty()))
+            .collect()
+    }
+    Some((names(spec, "omit")?, names(spec, "omit_prefixes")?))
+}
+
 // Restrict defaults to the same shapes as null-coalescing rules.
 fn missing_default(rule: &JsonValue) -> Option<&JsonValue> {
     let fields = rule.as_object()?;
@@ -400,6 +426,18 @@ fn project_at(
                 .ok_or_else(|| StructuredFail::invalid("text_pages requires a present string"))?;
             let pages = utf8_pages(text)?;
             fields.insert(key.to_owned(), pages);
+        } else if let Some((omit, prefixes)) = object_pages_rule(rule) {
+            let Some(JsonValue::Object(mut object)) = fields.remove(key) else {
+                return Err(StructuredFail::invalid(
+                    "object_pages requires a present object",
+                ));
+            };
+            object.retain(|name, _| {
+                !omit.contains(&name.as_str())
+                    && !prefixes.iter().any(|prefix| name.starts_with(prefix))
+            });
+            let pages = compact_json_pages(&JsonValue::Object(object))?;
+            fields.insert(key.to_owned(), pages);
         } else if projection_flag(rule, "json_pages")
             || projection_flag(rule, "nullable_json_pages")
             || projection_flag(rule, "optional_json_pages")
@@ -475,6 +513,7 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
                 || text_width(&rule, "text_chunks", 4).is_some()
                 || text_width(&rule, "text_prefix", 1).is_some()
                 || projection_flag(&rule, "text_pages")
+                || object_pages_rule(&rule).is_some()
                 || projection_flag(&rule, "json_pages")
                 || projection_flag(&rule, "nullable_json_pages")
                 || projection_flag(&rule, "optional_json_pages")
@@ -2772,6 +2811,36 @@ mod tests {
             assert!(apply_projection(&mut doc, policy).is_err());
         }
         assert!(utf8_pages(&"a".repeat(4096 * 1024 + 1)).is_err());
+    }
+
+    #[test]
+    fn object_pages_filters_only_immediate_members() {
+        let mut doc = serde_json::json!({"body":{"z":true,"id":0,"_x":4,"a":{"id":2,"_x":"東京"},"id_extra":1}});
+        let policy = br#"{"body":{"object_pages":{"omit":["id"],"omit_prefixes":["_"]}}}"#;
+        apply_projection(&mut doc, policy).unwrap();
+        assert_eq!(
+            doc["body"][0],
+            r#"{"a":{"_x":"東京","id":2},"id_extra":1,"z":true}"#
+        );
+        for mut invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"body":null}),
+            serde_json::json!({"body":[]}),
+        ] {
+            assert!(apply_projection(&mut invalid, policy).is_err());
+        }
+        for spec in [
+            r#"{"omit_prefixes":[""]}"#,
+            r#"{"omit":[true]}"#,
+            r#"{"omit":"id"}"#,
+            r#"{"extra":[]}"#,
+            "{}",
+        ] {
+            let invalid = format!(r#"{{"body":{{"object_pages":{spec}}}}}"#);
+            assert!(
+                apply_projection(&mut serde_json::json!({"body":{}}), invalid.as_bytes()).is_err()
+            );
+        }
     }
 
     #[test]

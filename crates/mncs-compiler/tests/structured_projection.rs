@@ -133,17 +133,17 @@ fn read() -> (result: u64)
     std::fs::remove_dir_all(root).unwrap();
 }
 fn captured(width: usize, pointer: &[u8]) -> mncs_compiler::SourceFrontEndResult {
-    let mut policy = br#"{"answer":"original","opaque":{"json_pages":true}}"#.to_vec();
+    let mut policy = br#"{"answer":"original","opaque":{"json_pages":true},"filtered":{"object_pages":{"omit":["id"],"omit_prefixes":["_"]}}}"#.to_vec();
     policy.resize(width, b' ');
     let first = br#"{"original":13,"reply":{"original":"#;
-    let last = br#"42,"opaque":null}}"#;
+    let last = br#"42,"opaque":null,"filtered":{"id":1,"_hint":2,"a":3}}}"#;
     ReferenceCompiler::default().front_end(SourceEnvelope::inline(
         SourceArtifactKind::Program,
         "captured-projection",
         format!(
             "mncs 0.19;
 module example.projection;
-record Input {{ answer: u64, opaque: [[byte; up_to 4096]; up_to 2] }}
+record Input {{ answer: u64, opaque: [[byte; up_to 4096]; up_to 2], filtered: [[byte; up_to 4096]; up_to 2] }}
 fn read() -> (result: u64)
     capability tree effect structured_read authorized_by tree
 {{
@@ -151,6 +151,7 @@ fn read() -> (result: u64)
     let input: Input = structured_decode_project(pages, {pointer:?}, {policy:?});
     if input.opaque.len != 1 {{ return 0; }}
     if input.opaque[0] != [110,117,108,108] {{ return 0; }}
+    if input.filtered.len != 1 || input.filtered[0] != [123,34,97,34,58,51,125] {{ return 0; }}
     return input.answer;
 }}"
         ),
@@ -197,6 +198,7 @@ fn captured_projection_at_pointer_agrees_across_executors() {
     for receipt in [
         include_str!("../../../examples/capability-gaps/launcher-dispatch.json"),
         include_str!("../../../examples/capability-gaps/captured-projection.json"),
+        include_str!("../../../examples/capability-gaps/object-pages.json"),
         include_str!("../../../examples/capability-gaps/byte-view-comparison.json"),
     ] {
         let gap: mncs_model::CapabilityGap = serde_json::from_str(receipt).unwrap();
