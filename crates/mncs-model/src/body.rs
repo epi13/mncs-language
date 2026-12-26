@@ -3266,7 +3266,11 @@ fn validate_operation(
                     break;
                 };
                 let actual = available.get(operand);
-                if actual != Some(&expected_field_type) {
+                // The descriptor retains its original capacity through a
+                // static widening at the record construction site.
+                if !actual.is_some_and(|ty| {
+                    ty == &expected_field_type || body_view_widening(ty, &expected_field_type)
+                }) {
                     errors.push(body_diagnostic(
                         "MNB052",
                         format!("{path}.operands[{index}]"),

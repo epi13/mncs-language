@@ -92,6 +92,7 @@ fn indexed_and_sliced_views_widen_without_changing_live_length() {
         let source = format!(
             "mncs 0.19;
              module example.views;
+             record Holder {{ bytes: [byte; up_to 4096] }}
              fn check(value: [byte; up_to 4096]) -> (result: bool) {{
                  let expected: [byte; up_to 4096] = [65,66];
                  return value == expected;
@@ -100,7 +101,8 @@ fn indexed_and_sliced_views_widen_without_changing_live_length() {
                  let name: [byte; up_to 1024] = [65,66];
                  let names: [[byte; up_to 1024]; up_to 16] = [name];
                  let fixed: [[byte; 2]; 1] = [[65,66]];
-                 return check({expression});
+                 let holder: Holder = Holder {{ bytes: {expression} }};
+                 return check({expression}) && check(holder.bytes);
              }}"
         );
         let front = ReferenceCompiler::default().front_end(SourceEnvelope::inline(
