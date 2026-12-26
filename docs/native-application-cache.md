@@ -238,3 +238,28 @@ No file contents are included in the grant. Use separate names for
 other grant kinds. A call accepts up to 128 inputs of at most 1 GiB each.
 Missing files and overflow fail before execution. The launcher streams
 each input again on every invocation, including cache hits.
+
+### Inspecting heterogeneous configuration fields
+
+A structured projection can preserve the type of a field even when its
+value is unsuitable for ordinary typed decoding. The rule `{"inspect":"value"}`
+returns `kind`, `text`, `blank` and `integer`. The possible kinds are
+`missing`, `null`, `boolean`, `integer`, `unsigned` (above signed 64-bit range),
+`float`, `string`, `array` and `object`. Only strings supply text and a
+Unicode whitespace test. Only signed 64-bit integers supply the numeric
+field. Other fields have empty, false or zero defaults. Check the kind
+before consuming them.
+
+The rules `{"inspect":"values"}` and `{"inspect":"rows"}` return the field
+kind and an `items` array. Non-arrays have no items. Values inspect each
+element individually. Rows retain one entry per original element with
+`is_object`, the original `keys`, and the original object in `value`.
+Non-object rows carry empty keys and an empty object. For example,
+`{"rows":{"inspect":"rows"},"rows.items.*.value.id":{"inspect":"value"}}`
+distinguishes a malformed row from an object missing its ID. Existing
+projection and artifact bounds apply after each rule.
+
+Both array modes return the original element `count`. With
+`{"inspect":"values","limit":4096}`, an oversized array retains its count
+and returns zero items. Compare the count to the limit before using items.
+This permits reporting a field error without admitting a partial array.

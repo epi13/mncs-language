@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.structured/inspect-heterogeneous-values",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "ed0c4edd36a6af034243a86c8c1e7038df77e7fc",
+  "source_artifact": "sha256:17e8136aa14c2e1f08795f31006baf776d556e28006079874125bddcbc3e8f8b",
+  "source_location": "<local-path>/manifest_input.mncs",
+  "requested_semantics": "Retain invalid rows, original field names and typed JSON observations for bounded configuration validation.",
+  "obstruction": "runtime",
+  "active_profile": "0.19",
+  "backends": [
+    "mncs run-app"
+  ],
+  "closest_supported_semantics": "Scalar projection treats floats and integers alike and refuses containers. Object filtering discards malformed rows.",
+  "reproducer": "Project {\"rows\":[null,{\"data\":[1,1.0,false]}]} with {\"rows\":{\"inspect\":\"rows\"},\"rows.items.*.value.data\":{\"inspect\":\"values\"}}.",
+  "protected_properties": [
+    "No coercion from booleans or floats to integers",
+    "Original row positions",
+    "Unchanged structured input limits"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Rows retain the invalid element at index zero",
+    "Array element kinds are integer, float and boolean in source order"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "Unsupported projection rule at the recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:09e77a3426299f92dd1d4d722208734fdb63d6623b71decb4bf2025e5a735f7c"
+}

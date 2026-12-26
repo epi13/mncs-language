@@ -116,6 +116,84 @@ pub(crate) fn structured_project_value(
     structured_read_value_with_policy(program, expected, grant, path, schema, None, Some(policy))
 }
 
+// Inspection retains type information for heterogeneous configuration data.
+// Unlike scalar projection this is total for JSON values. It never converts
+// a boolean, a floating-point number or an oversized integer to an i64.
+fn inspected_kind(value: Option<&JsonValue>) -> &'static str {
+    match value {
+        None => "missing",
+        Some(JsonValue::Null) => "null",
+        Some(JsonValue::Bool(_)) => "boolean",
+        Some(JsonValue::Number(n)) if n.is_i64() => "integer",
+        Some(JsonValue::Number(n)) if n.is_u64() => "unsigned",
+        Some(JsonValue::Number(_)) => "float",
+        Some(JsonValue::String(_)) => "string",
+        Some(JsonValue::Array(_)) => "array",
+        Some(JsonValue::Object(_)) => "object",
+    }
+}
+
+fn inspect_value(value: Option<&JsonValue>) -> JsonValue {
+    let text = value.and_then(JsonValue::as_str);
+    serde_json::json!({
+        "kind": inspected_kind(value),
+        "text": text.unwrap_or_default(),
+        "blank": text.is_some_and(|s| s.trim().is_empty()),
+        "integer": value.and_then(JsonValue::as_i64).unwrap_or_default(),
+    })
+}
+
+fn inspection_rule(rule: &JsonValue) -> Option<(&str, usize)> {
+    let object = rule.as_object()?;
+    let mode = object.get("inspect")?.as_str()?;
+    match (mode, object.len()) {
+        ("value" | "values" | "rows", 1) => Some((mode, STRUCTURED_MAX_COLLECTION)),
+        ("values", 2) => {
+            let limit = usize::try_from(object.get("limit")?.as_u64()?).ok()?;
+            (1..=STRUCTURED_MAX_COLLECTION).contains(&limit).then_some((mode, limit))
+        }
+        _ => None,
+    }
+}
+
+fn inspect_field(value: Option<JsonValue>, mode: &str, limit: usize) -> JsonValue {
+    if mode == "value" {
+        return inspect_value(value.as_ref());
+    }
+    let kind = inspected_kind(value.as_ref());
+    let items = match value {
+        Some(JsonValue::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    let count = items.len();
+    // Never present a truncated prefix as a complete array.
+    let items = if count > limit { Vec::new() } else { items };
+    let items = items
+        .into_iter()
+        .map(|item| {
+            if mode == "values" {
+                return inspect_value(Some(&item));
+            }
+            let mut row = Map::new();
+            let is_object = item.is_object();
+            let value = match item {
+                JsonValue::Object(fields) => fields,
+                _ => Map::new(),
+            };
+            let keys = value.keys().cloned().map(JsonValue::String).collect();
+            row.insert("is_object".into(), JsonValue::Bool(is_object));
+            row.insert("keys".into(), JsonValue::Array(keys));
+            row.insert("value".into(), JsonValue::Object(value));
+            JsonValue::Object(row)
+        })
+        .collect();
+    let mut result = Map::new();
+    result.insert("kind".into(), JsonValue::String(kind.to_owned()));
+    result.insert("count".into(), JsonValue::from(count));
+    result.insert("items".into(), JsonValue::Array(items));
+    JsonValue::Object(result)
+}
+
 // Preserve the distinction between absent, null, string, boolean and number.
 // Consumers decide which representations are admissible. Integer-valued
 // floats need their exact base-ten integer, not a rounded display prefix.
@@ -247,6 +325,9 @@ fn project_at(
             if !fields.contains_key(key) {
                 fields.insert(key.to_owned(), default.clone());
             }
+        } else if let Some((mode, limit)) = inspection_rule(rule) {
+            let view = inspect_field(fields.remove(key), mode, limit);
+            fields.insert(key.to_owned(), view);
         } else if projection_flag(rule, "object_items") {
             let items = fields
                 .entry(key.to_owned())
@@ -351,6 +432,7 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
                 || rule.as_array().is_some_and(Vec::is_empty)
                 || projection_flag(&rule, "json_document")
                 || missing_default(&rule).is_some()
+                || inspection_rule(&rule).is_some()
                 || projection_flag(&rule, "object_items")
                 || projection_flag(&rule, "object_view")
                 || projection_flag(&rule, "object"))
@@ -2367,6 +2449,72 @@ mod tests {
             serde_json::json!({"doc":format!("[{}]", "0,".repeat(8192) + "0")}),
         ] {
             assert!(apply_projection(&mut invalid, policy).is_err());
+        }
+    }
+
+    #[test]
+    fn inspected_arrays_report_overflow_without_a_partial_prefix() {
+        let mut doc = serde_json::json!({"a":[1,2], "b":[1,2,3]});
+        apply_projection(
+            &mut doc,
+            br#"{"a":{"inspect":"values","limit":2},"b":{"inspect":"values","limit":2}}"#,
+        )
+        .unwrap();
+        assert_eq!(doc["a"]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(doc["b"]["count"], 3);
+        assert_eq!(doc["b"]["items"], serde_json::json!([]));
+        for policy in [
+            r#"{"x":{"inspect":"values","limit":0}}"#,
+            r#"{"x":{"inspect":"rows","limit":2}}"#,
+            r#"{"x":{"inspect":"values","limit":8193}}"#,
+        ] {
+            assert!(apply_projection(&mut doc, policy.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn inspect_preserves_invalid_rows_keys_and_numeric_kinds() {
+        let gap: crate::CapabilityGap = serde_json::from_str(include_str!(
+            "../../../examples/capability-gaps/structured-inspection.json"
+        ))
+        .unwrap();
+        gap.verify_identity().unwrap();
+        let mut doc = serde_json::json!({
+            "rows":[null,{"label":" \t\u{2003}","data":[false,0,-2,1.0,null,{},[],u64::MAX]}]
+        });
+        apply_projection(
+            &mut doc,
+            br#"{
+            "rows":{"inspect":"rows"},
+            "rows.items.*.value.label":{"inspect":"value"},
+            "rows.items.*.value.data":{"inspect":"values"}
+        }"#,
+        )
+        .unwrap();
+        let rows = doc["rows"]["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["is_object"], false);
+        assert_eq!(rows[0]["value"]["label"]["kind"], "missing");
+        assert_eq!(rows[0]["value"]["data"]["kind"], "missing");
+        assert_eq!(rows[1]["keys"].as_array().unwrap().len(), 2);
+        assert_eq!(rows[1]["value"]["label"]["blank"], true);
+        let items = rows[1]["value"]["data"]["items"].as_array().unwrap();
+        assert_eq!(
+            items
+                .iter()
+                .map(|x| x["kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "boolean", "integer", "integer", "float", "null", "object", "array", "unsigned"
+            ]
+        );
+        assert_eq!(items[2]["integer"], -2);
+        for policy in [
+            r#"{"x":{"inspect":"bad"}}"#,
+            r#"{"x":{"inspect":"value","scalar":true}}"#,
+            r#"{"schema_version":{"inspect":"value"}}"#,
+        ] {
+            assert!(apply_projection(&mut doc, policy.as_bytes()).is_err());
         }
     }
 
