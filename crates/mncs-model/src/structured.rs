@@ -150,8 +150,11 @@ fn scalar_projection(value: Option<&JsonValue>) -> Result<JsonValue, StructuredF
 fn compact_json_pages(value: &JsonValue) -> Result<JsonValue, StructuredFail> {
     let text = serde_json::to_string(value)
         .map_err(|e| StructuredFail::invalid(format!("cannot project JSON: {e}")))?;
+    utf8_pages(&text)
+}
+
+fn utf8_pages(mut rest: &str) -> Result<JsonValue, StructuredFail> {
     let mut pages = Vec::new();
-    let mut rest = text.as_str();
     while !rest.is_empty() {
         if pages.len() == 1024 {
             return Err(StructuredFail::invalid(
@@ -204,6 +207,13 @@ fn project_at(
             if let Some(original) = fields.remove(source) {
                 fields.insert(key.to_owned(), original);
             }
+        } else if projection_flag(rule, "text_pages") {
+            let text = fields
+                .get(key)
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| StructuredFail::invalid("text_pages requires a present string"))?;
+            let pages = utf8_pages(text)?;
+            fields.insert(key.to_owned(), pages);
         } else if projection_flag(rule, "json_pages")
             || projection_flag(rule, "nullable_json_pages")
         {
@@ -252,6 +262,7 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
                 || rule.is_number()
                 || rule.is_boolean()
                 || rule.as_object().is_some_and(Map::is_empty)
+                || projection_flag(&rule, "text_pages")
                 || projection_flag(&rule, "json_pages")
                 || projection_flag(&rule, "nullable_json_pages")
                 || projection_flag(&rule, "scalar")
@@ -2228,6 +2239,26 @@ mod tests {
         ] {
             assert!(apply_projection(&mut values, policy.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn raw_text_pages_preserve_input_and_refuse_non_strings() {
+        let policy = br#"{"rows.*.value":{"text_pages":true}}"#;
+        let prefix = "a".repeat(4093);
+        let suffix = "🦆é\n\0\\\"";
+        let text = format!("{prefix}{suffix}");
+        let mut doc = serde_json::json!({"rows":[{"value":text},{"value":""}]});
+        apply_projection(&mut doc, policy).unwrap();
+        assert_eq!(doc["rows"][0]["value"], serde_json::json!([prefix, suffix]));
+        assert_eq!(doc["rows"][1]["value"], serde_json::json!([]));
+        for row in serde_json::json!([{},{"value":null},{"value":1},{"value":["a"]}])
+            .as_array()
+            .unwrap()
+        {
+            let mut doc = serde_json::json!({"rows":[row]});
+            assert!(apply_projection(&mut doc, policy).is_err());
+        }
+        assert!(utf8_pages(&"a".repeat(4096 * 1024 + 1)).is_err());
     }
 
     #[test]

@@ -178,6 +178,14 @@ Missing fields fail unless the field uses `{"nullable_json_pages":true}`,
 which encodes a missing field as `null`. The structured document limits
 still apply. Use `sha256_pages` to digest the resulting byte stream.
 
+Use `{"text_pages":true}` for the decoded UTF-8 bytes of a required string.
+The projection emits no JSON quotes or escapes. It consumes the longest
+whole-character prefix that fits in each 4096-byte page, so identical
+strings have identical boundaries. An empty string produces zero pages.
+Missing and non-string values fail. For example, the rule
+`{"rows.*.text":{"text_pages":true}}` projects the text field of each row.
+The same page and structured document limits apply.
+
 Captured JSON for `structured_decode` and `structured_publish` can contain
 up to 131,072 values across the entire document, including unselected
 subtrees. This accommodates compiler responses with embedded VM artifacts.
