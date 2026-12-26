@@ -2187,8 +2187,8 @@ fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
         Instr::F64Sub => out.push(0xa1),
         Instr::F64Mul => out.push(0xa2),
         Instr::F64Div => out.push(0xa3),
-        // Canonical `f64.neg` opcode.
-        Instr::F64Neg => out.push(0x8c),
+        // Canonical `f64.neg` opcode (WebAssembly 1.0: 0x9a; 0x8c is f32.neg).
+        Instr::F64Neg => out.push(0x9a),
         Instr::I32Add => out.push(0x6a),
         Instr::I32Sub => out.push(0x6b),
         Instr::I32Mul => out.push(0x6c),
@@ -2203,21 +2203,21 @@ fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
         Instr::I64Xor => out.push(0x85),
         Instr::I64ShrS => out.push(0x87),
         Instr::I32Shl => out.push(0x74),
+        Instr::I32ShrS => out.push(0x75),
         Instr::I32ShrU => out.push(0x76),
-        Instr::I32ShrS => out.push(0x78),
         Instr::I64Shl => out.push(0x86),
         Instr::I64ShrU => out.push(0x88),
         Instr::I32WrapI64 => out.push(0xa7),
         Instr::I64ExtendI32S => out.push(0xac),
         Instr::I64ExtendI32U => out.push(0xad),
-        Instr::F64ConvertI32S => out.push(0xb0),
-        Instr::F64ConvertI32U => out.push(0xb1),
-        Instr::F64ConvertI64S => out.push(0xb2),
-        Instr::F64ConvertI64U => out.push(0xb3),
+        Instr::F64ConvertI32S => out.push(0xb7),
+        Instr::F64ConvertI32U => out.push(0xb8),
+        Instr::F64ConvertI64S => out.push(0xb9),
+        Instr::F64ConvertI64U => out.push(0xba),
         Instr::I32TruncF64S => out.push(0xaa),
         Instr::I32TruncF64U => out.push(0xab),
-        Instr::I64TruncF64S => out.push(0xae),
-        Instr::I64TruncF64U => out.push(0xaf),
+        Instr::I64TruncF64S => out.push(0xb0),
+        Instr::I64TruncF64U => out.push(0xb1),
         Instr::I32Load => mem_instr(out, 0x28, 2),
         Instr::I32Load8U => mem_instr(out, 0x2d, 0),
         Instr::I64Load => mem_instr(out, 0x29, 2),
@@ -2631,7 +2631,7 @@ fn decode_instr(payload: &[u8], cursor: usize) -> Result<(Instr, usize), WasmTra
         0xa1 => Instr::F64Sub,
         0xa2 => Instr::F64Mul,
         0xa3 => Instr::F64Div,
-        0x8c => Instr::F64Neg,
+        0x9a => Instr::F64Neg,
         0x44 => {
             let raw = payload.get(cursor..cursor + 8).ok_or_else(|| {
                 trap(
@@ -2661,8 +2661,8 @@ fn decode_instr(payload: &[u8], cursor: usize) -> Result<(Instr, usize), WasmTra
         0x85 => Instr::I64Xor,
         0x87 => Instr::I64ShrS,
         0x74 => Instr::I32Shl,
+        0x75 => Instr::I32ShrS,
         0x76 => Instr::I32ShrU,
-        0x78 => Instr::I32ShrS,
         0x86 => Instr::I64Shl,
         0x88 => Instr::I64ShrU,
         0x28 => {
@@ -2714,14 +2714,14 @@ fn decode_instr(payload: &[u8], cursor: usize) -> Result<(Instr, usize), WasmTra
         0xa7 => Instr::I32WrapI64,
         0xac => Instr::I64ExtendI32S,
         0xad => Instr::I64ExtendI32U,
-        0xb0 => Instr::F64ConvertI32S,
-        0xb1 => Instr::F64ConvertI32U,
-        0xb2 => Instr::F64ConvertI64S,
-        0xb3 => Instr::F64ConvertI64U,
+        0xb7 => Instr::F64ConvertI32S,
+        0xb8 => Instr::F64ConvertI32U,
+        0xb9 => Instr::F64ConvertI64S,
+        0xba => Instr::F64ConvertI64U,
         0xaa => Instr::I32TruncF64S,
         0xab => Instr::I32TruncF64U,
-        0xae => Instr::I64TruncF64S,
-        0xaf => Instr::I64TruncF64U,
+        0xb0 => Instr::I64TruncF64S,
+        0xb1 => Instr::I64TruncF64U,
         other => {
             return Err(trap(
                 ExecutionStatus::Unsupported,
@@ -3020,5 +3020,31 @@ mod tests {
             ExecutionStatus::BudgetExhausted,
             "exhaustion fails closed"
         );
+    }
+
+    #[test]
+    fn spec_opcodes_for_f64_conversions_neg_and_i32_shr_s() {
+        // WebAssembly 1.0 binary opcodes (regresses mis-encoded f32/rotr bytes
+        // that external engines like V8 reject on module validation).
+        let expected: &[(Instr, u8)] = &[
+            (Instr::I32ShrS, 0x75),
+            (Instr::F64Neg, 0x9a),
+            (Instr::I32TruncF64S, 0xaa),
+            (Instr::I32TruncF64U, 0xab),
+            (Instr::I64TruncF64S, 0xb0),
+            (Instr::I64TruncF64U, 0xb1),
+            (Instr::F64ConvertI32S, 0xb7),
+            (Instr::F64ConvertI32U, 0xb8),
+            (Instr::F64ConvertI64S, 0xb9),
+            (Instr::F64ConvertI64U, 0xba),
+        ];
+        for (instr, opcode) in expected {
+            let mut bytes = Vec::new();
+            encode_instr(&mut bytes, instr);
+            assert_eq!(bytes, vec![*opcode], "encode {instr:?}");
+            let (decoded, next) = decode_instr(&bytes, 0).expect("decode opcode");
+            assert_eq!(next, 1);
+            assert_eq!(decoded, *instr, "decode {opcode:#x}");
+        }
     }
 }
