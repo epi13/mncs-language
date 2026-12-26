@@ -885,6 +885,10 @@ pub enum BodyOperationKind {
     ByteCompare {
         predicate: String,
     },
+    /// Lexicographic comparison of two equal-typed byte sequences (0.19).
+    ByteSequenceCompare {
+        predicate: String,
+    },
     /// Semantic conditional selection (Profile 0.8). Operand 0 is a bool
     /// condition; operands 1 and 2 are the candidate values of the declared
     /// operand type. Both candidates are *values* of one pure selection
@@ -2145,6 +2149,26 @@ fn validate_operation(
                     "MNB075",
                     format!("{path}.results"),
                     "byte shift result must have byte type",
+                ));
+            }
+        }
+        BodyOperationKind::ByteSequenceCompare { predicate } => {
+            let valid = match operation.operands.as_slice() {
+                [left, right] => {
+                    matches!(available.get(left), Some(BodyType::Sequence { element, .. }) if **element == BodyType::Byte)
+                        && available.get(left) == available.get(right)
+                }
+                _ => false,
+            };
+            if !valid
+                || operation.results.len() != 1
+                || operation.results[0].ty != BodyType::Bool
+                || !matches!(predicate.as_str(), "eq" | "ne" | "lt" | "le" | "gt" | "ge")
+            {
+                errors.push(body_diagnostic(
+                    "MNB076",
+                    path.to_owned(),
+                    "invalid byte sequence comparison",
                 ));
             }
         }

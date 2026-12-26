@@ -301,6 +301,7 @@ impl RuntimeProfile {
                 | SsaInstructionKind::ByteBitwise { .. }
                 | SsaInstructionKind::ByteShift { .. }
                 | SsaInstructionKind::ByteCompare { .. }
+                | SsaInstructionKind::ByteSequenceCompare { .. }
                 | SsaInstructionKind::VectorBinary { .. }
                 | SsaInstructionKind::VectorCompare { .. }
                 | SsaInstructionKind::VectorReduce { .. }
@@ -458,6 +459,7 @@ fn instruction_kind_name(kind: &SsaInstructionKind) -> &'static str {
         SsaInstructionKind::ByteBitwise { .. } => "byte_bitwise",
         SsaInstructionKind::ByteShift { .. } => "byte_shift",
         SsaInstructionKind::ByteCompare { .. } => "byte_compare",
+        SsaInstructionKind::ByteSequenceCompare { .. } => "byte_sequence_compare",
         SsaInstructionKind::Select { .. } => "select",
         SsaInstructionKind::SequenceReplace { .. } => "sequence_replace",
         SsaInstructionKind::BoundCheck { .. } => "bound_check",
@@ -1464,6 +1466,7 @@ fn execute_prepared_function(
                     | SsaInstructionKind::ByteBitwise { .. }
                     | SsaInstructionKind::ByteShift { .. }
                     | SsaInstructionKind::ByteCompare { .. }
+                    | SsaInstructionKind::ByteSequenceCompare { .. }
                     | SsaInstructionKind::VectorBinary { .. }
                     | SsaInstructionKind::VectorCompare { .. }
                     | SsaInstructionKind::VectorReduce { .. }
@@ -2190,6 +2193,24 @@ fn execute_instruction(
             if let Some(output) = instruction.outputs.first() {
                 values.insert_ref(&output.identity, ExecutionValue::Byte { value });
             }
+        }
+        SsaInstructionKind::ByteSequenceCompare { predicate } => {
+            let compared = match &input_slots[..] {
+                [a, b] => values
+                    .get_slot(*a)
+                    .zip(values.get_slot(*b))
+                    .and_then(|(a, b)| crate::execution::compare_byte_sequences(predicate, a, b)),
+                _ => None,
+            };
+            let (Some(value), Some(output)) = (compared, instruction.outputs.first()) else {
+                result.fail(
+                    ExecutionStatus::InvalidRequest,
+                    instruction_identity(instruction),
+                    "invalid byte sequence comparison",
+                );
+                return true;
+            };
+            values.insert_ref(&output.identity, ExecutionValue::Boolean { value });
         }
         SsaInstructionKind::ByteCompare { predicate } => {
             let Some((left, right)) = byte_operands(input_slots, values) else {

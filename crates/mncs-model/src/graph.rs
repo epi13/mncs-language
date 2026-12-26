@@ -895,6 +895,7 @@ fn build_graph(program: &Program, identities: &SemanticIdentities) -> SemanticGr
                         | crate::BodyOperationKind::ByteBitwise { .. }
                         | crate::BodyOperationKind::ByteShift { .. }
                         | crate::BodyOperationKind::ByteCompare { .. }
+                        | crate::BodyOperationKind::ByteSequenceCompare { .. }
                         | crate::BodyOperationKind::Convert { .. }
                         | crate::BodyOperationKind::Select { .. }
                         | crate::BodyOperationKind::VectorConstruct { .. }

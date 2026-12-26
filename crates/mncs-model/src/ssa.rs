@@ -116,6 +116,10 @@ pub enum SsaInstructionKind {
     ByteCompare {
         predicate: String,
     },
+    /// Lexicographic comparison of two equal-typed byte sequences (0.19).
+    ByteSequenceCompare {
+        predicate: String,
+    },
     /// Semantic conditional selection (Profile 0.8). Both candidates are
     /// values of one pure selection; realization must not introduce
     /// data-dependent branch divergence between them.
@@ -3035,6 +3039,11 @@ fn ssa_kind(kind: &IrOperationKind) -> SsaInstructionKind {
         IrOperationKind::ByteCompare { predicate } => SsaInstructionKind::ByteCompare {
             predicate: predicate.clone(),
         },
+        IrOperationKind::ByteSequenceCompare { predicate } => {
+            SsaInstructionKind::ByteSequenceCompare {
+                predicate: predicate.clone(),
+            }
+        }
         IrOperationKind::Select { operand_type } => SsaInstructionKind::Select {
             operand_type: (**operand_type).clone(),
         },
@@ -3304,6 +3313,11 @@ fn ssa_kind_from_body(kind: &BodyOperationKind) -> SsaInstructionKind {
         BodyOperationKind::ByteCompare { predicate } => SsaInstructionKind::ByteCompare {
             predicate: predicate.clone(),
         },
+        BodyOperationKind::ByteSequenceCompare { predicate } => {
+            SsaInstructionKind::ByteSequenceCompare {
+                predicate: predicate.clone(),
+            }
+        }
         BodyOperationKind::Select { operand_type } => SsaInstructionKind::Select {
             operand_type: (**operand_type).clone(),
         },

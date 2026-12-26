@@ -11764,6 +11764,46 @@ impl<'a> BodyBuilder<'a> {
                         return Some(ResolvedBinding::plain(id, bool_type));
                     }
                 }
+                // Bounded byte sequences compare their logical contents,
+                // including length, independently of unused view capacity.
+                if self.profile_at_least(mncs_syntax::SOURCE_PROFILE_VERSION_0_19)
+                    && matches!(&left_value.ty, BodyType::Sequence { element, .. } if **element == BodyType::Byte)
+                {
+                    let predicate = match op {
+                        AstBinaryOp::Eq => "eq",
+                        AstBinaryOp::Ne => "ne",
+                        AstBinaryOp::Lt => "lt",
+                        AstBinaryOp::Le => "le",
+                        AstBinaryOp::Gt => "gt",
+                        AstBinaryOp::Ge => "ge",
+                        _ => {
+                            diagnostics.push(elaboration_diagnostic(
+                                "MNE191",
+                                "byte sequences support comparisons only",
+                                expr.span(),
+                            ));
+                            return None;
+                        }
+                    };
+                    let id = self.new_value("bytes");
+                    self.push_operation(BodyOperation {
+                        id: id.clone(),
+                        kind: BodyOperationKind::ByteSequenceCompare {
+                            predicate: predicate.to_owned(),
+                        },
+                        operands: vec![left_value.id, right_value.id],
+                        results: vec![BodyValue {
+                            id: id.clone(),
+                            ty: BodyType::Bool,
+                        }],
+                        contracts: Vec::new(),
+                        assumptions: Vec::new(),
+                        machine_intent: None,
+                        lowering: None,
+                        portability: None,
+                    });
+                    return Some(ResolvedBinding::plain(id, BodyType::Bool));
+                }
                 // Byte-oriented operators (Profile 0.7): bitwise and/or/xor
                 // and unsigned comparisons over bytes.
                 if left_value.ty == BodyType::Byte {

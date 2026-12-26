@@ -2725,6 +2725,9 @@ fn lower_instruction(
             }
             body.push(Instr::LocalSet(dest));
         }
+        SsaInstructionKind::ByteSequenceCompare { .. } => {
+            return Err("byte sequence comparison requires the sequence interpreter".to_owned());
+        }
         SsaInstructionKind::ByteCompare { predicate } => {
             // Bytes compare as unsigned 8-bit values in i32 cells.
             let dest = dest_local(layout, instruction)?;

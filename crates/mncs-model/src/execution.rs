@@ -5300,6 +5300,27 @@ fn execute_operation(
                 ExecutionValue::Byte { value },
             );
         }
+        BodyOperationKind::ByteSequenceCompare { predicate } => {
+            let compared = match operation.operands.as_slice() {
+                [a, b] => values
+                    .get(a)
+                    .zip(values.get(b))
+                    .and_then(|(a, b)| compare_byte_sequences(predicate, a, b)),
+                _ => None,
+            };
+            let Some(value) = compared else {
+                result.fail(
+                    ExecutionStatus::InvalidRequest,
+                    Some(identity.clone()),
+                    "invalid byte sequence comparison".to_owned(),
+                );
+                return Some(result.clone());
+            };
+            values.insert(
+                operation.results[0].id.clone(),
+                ExecutionValue::Boolean { value },
+            );
+        }
         BodyOperationKind::ByteCompare { predicate } => {
             let Some((left, right)) = byte_operands(operation, values) else {
                 result.fail(
@@ -8552,6 +8573,37 @@ fn integer_operand(
         ExecutionValue::Integer { value, .. } => Some(*value),
         _ => None,
     }
+}
+
+/// Compare logical bytes without allocating temporary strings. Values
+/// are validated even past the first difference on malformed IR inputs.
+pub(crate) fn compare_byte_sequences(
+    predicate: &str,
+    left: &ExecutionValue,
+    right: &ExecutionValue,
+) -> Option<bool> {
+    let (ExecutionValue::Sequence { values: a }, ExecutionValue::Sequence { values: b }) =
+        (left, right)
+    else {
+        return None;
+    };
+    let byte = |v: &ExecutionValue| match v {
+        ExecutionValue::Byte { value } => u8::try_from(*value).ok(),
+        _ => None,
+    };
+    if !a.iter().chain(b.iter()).all(|v| byte(v).is_some()) {
+        return None;
+    }
+    let order = a.iter().map(byte).cmp(b.iter().map(byte));
+    Some(match predicate {
+        "eq" => order.is_eq(),
+        "ne" => order.is_ne(),
+        "lt" => order.is_lt(),
+        "le" => order.is_le(),
+        "gt" => order.is_gt(),
+        "ge" => order.is_ge(),
+        _ => return None,
+    })
 }
 
 pub(crate) fn compare_bytes(predicate: &str, left: i128, right: i128) -> Option<bool> {

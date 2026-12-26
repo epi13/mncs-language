@@ -49,3 +49,17 @@ Implementations should include:
 
 The profile itself does not establish Stage-1 compiler execution or universal
 backend conformance.
+
+## Byte sequence comparisons
+
+Two operands of the same exact or bounded byte sequence type support
+`==`, `!=`, `<`, `<=`, `>` and `>=`. Ordering is lexicographic over
+unsigned bytes. A proper prefix sorts before its extension. Only logical
+elements participate, with no text decoding, normalization or padding.
+For example, `[0, 255]` precedes `[1]` when both have type `[byte; up_to 2]`.
+
+The body and SSA interpreters implement each comparison as a single bounded
+operation. Its physical cost scales with sequence length. This is ordinary
+data comparison and has no constant-time guarantee. The scalar and WebAssembly
+lowerers reject the operation until they can represent sequence comparison.
+Earlier profiles retain their existing scalar comparison rules.

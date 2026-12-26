@@ -316,6 +316,7 @@ impl Program {
                             | BodyOperationKind::ByteBitwise { .. }
                             | BodyOperationKind::ByteShift { .. }
                             | BodyOperationKind::ByteCompare { .. }
+                            | BodyOperationKind::ByteSequenceCompare { .. }
                             | BodyOperationKind::Convert { .. }
                             | BodyOperationKind::Select { .. }
                             | BodyOperationKind::VectorConstruct { .. }

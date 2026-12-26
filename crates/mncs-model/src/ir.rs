@@ -187,6 +187,10 @@ pub enum IrOperationKind {
     ByteCompare {
         predicate: String,
     },
+    /// Lexicographic comparison of two equal-typed byte sequences (0.19).
+    ByteSequenceCompare {
+        predicate: String,
+    },
     /// Semantic conditional selection (Profile 0.8).
     Select {
         operand_type: Box<crate::BodyType>,
@@ -1246,6 +1250,15 @@ fn lower_executable_body(
                 ),
                 BodyOperationKind::ByteCompare { predicate } => (
                     IrOperationKind::ByteCompare {
+                        predicate: predicate.clone(),
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    None,
+                ),
+                BodyOperationKind::ByteSequenceCompare { predicate } => (
+                    IrOperationKind::ByteSequenceCompare {
                         predicate: predicate.clone(),
                     },
                     Vec::new(),

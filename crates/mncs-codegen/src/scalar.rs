@@ -717,6 +717,9 @@ fn lower_instruction(
             lhs: operand(instruction, 0)?,
             rhs: operand(instruction, 1)?,
         }),
+        SsaInstructionKind::ByteSequenceCompare { .. } => {
+            return Err("byte sequence comparison requires the sequence interpreter".to_owned());
+        }
         SsaInstructionKind::ByteCompare { predicate } => {
             // Bytes realize as unsigned 8-bit cells, so byte comparison
             // reuses the integer comparison machinery exactly.
