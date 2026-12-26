@@ -10871,7 +10871,15 @@ impl<'a> BodyBuilder<'a> {
                     lowering: None,
                     portability: None,
                 });
-                Some(ResolvedBinding::plain(id, result_type))
+                // Updating an exact sequence preserves its length. Borrow the
+                // completed value only after checking the update against that length.
+                let updated = ResolvedBinding::plain(id, result_type);
+                if let Some(wanted) = expected {
+                    if let Some(view) = self.borrow_view_for_expected(&updated, wanted) {
+                        return Some(view);
+                    }
+                }
+                Some(updated)
             }
             AstExpr::SequenceCopy {
                 destination,

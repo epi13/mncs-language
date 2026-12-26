@@ -101,8 +101,13 @@ fn comparison_is_scoped_to_bytes_and_profile_019() {
 }
 
 #[test]
-fn indexed_and_sliced_views_widen_without_changing_live_length() {
-    for expression in ["names[0]", "names[0][0..2]", "fixed[0]"] {
+fn projected_and_updated_sequences_borrow_without_changing_live_length() {
+    for expression in [
+        "names[0]",
+        "names[0][0..2]",
+        "fixed[0]",
+        "replace(original, 1, 66)",
+    ] {
         let source = format!(
             "mncs 0.19;
              module example.views;
@@ -115,6 +120,7 @@ fn indexed_and_sliced_views_widen_without_changing_live_length() {
                  let name: [byte; up_to 1024] = [65,66];
                  let names: [[byte; up_to 1024]; up_to 16] = [name];
                  let fixed: [[byte; 2]; 1] = [[65,66]];
+                 let original: [byte; 2] = [65,10];
                  let holder: Holder = Holder {{ bytes: {expression} }};
                  return check({expression}) && check(holder.bytes);
              }}"
@@ -155,5 +161,30 @@ fn indexed_and_sliced_views_widen_without_changing_live_length() {
                 invalid,
             ))
             .is_valid());
+    }
+}
+
+#[test]
+fn replace_checks_the_original_bound_before_borrowing() {
+    let gap: mncs_model::CapabilityGap = serde_json::from_str(include_str!(
+        "../../../examples/capability-gaps/sequence-replace-view.json"
+    ))
+    .unwrap();
+    gap.verify_identity().unwrap();
+    for (capacity, index) in [(1, 0), (8, 2)] {
+        let front = ReferenceCompiler::default().front_end(SourceEnvelope::inline(
+            SourceArtifactKind::Program,
+            "invalid-replace-view",
+            format!(
+                "mncs 0.19;
+                module example.invalid;
+                record Holder {{ bytes: [byte; up_to {capacity}] }}
+                fn probe() -> (result: Holder) {{
+                    let original: [byte; 2] = [65,66];
+                    return Holder {{ bytes: replace(original, {index}, 42) }};
+                }}"
+            ),
+        ));
+        assert!(!front.is_valid());
     }
 }

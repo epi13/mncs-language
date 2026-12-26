@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "typing.sequence/replace-view",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "f3ef2b6498e91ab0c2628527f1d7d499662cbbdd",
+  "source_artifact": "sha256:6fd2774b31095bf7881a5c7a372c0fac9b24104e01934de454a88733f9f6ef1e",
+  "source_location": "<local-path>/tests/history_selection.mncs",
+  "requested_semantics": "Borrow a functional update of an exact array as a compatible bounded view.",
+  "obstruction": "typing",
+  "active_profile": "0.19",
+  "backends": [
+    "body",
+    "ssa"
+  ],
+  "closest_supported_semantics": "Exact arrays in named bindings borrow as bounded views.",
+  "reproducer": "Assign replace(stale, 63, match_all) from a 64-element array to the candidates field bounded by 64.",
+  "protected_properties": [
+    "Preserve the original length and element type",
+    "Check the update against the source bound"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Body and SSA agree on borrowed contents",
+    "Reject oversized arrays and out-of-range indices"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "MNE159 at the recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:3502af8923880298500b3f47a8299df9206a4ba8852afeaca80d59aa2d77af23"
+}
