@@ -1,0 +1,32 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.structured/projection-width",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "463962bffa54caf624318974cb77ad7f01cbee72",
+  "source_artifact": "sha256:ea5c399b268a613f6ff8ef7ee8893abdc9982c7ef3551872db42face70871376",
+  "source_location": "<local-path>/manifest_review.mncs",
+  "requested_semantics": "Project a complete manifest with one policy bounded to 4096 bytes.",
+  "obstruction": "typing",
+  "active_profile": "0.19",
+  "backends": [
+    "mncs run-app"
+  ],
+  "closest_supported_semantics": "The 1024-byte policy bound rejects a combined header and declaration projection.",
+  "reproducer": "Pad the policy {\"answer\":42} with spaces to 4096 bytes and supply it as the third structured_project operand.",
+  "protected_properties": [
+    "Keep structured read authority explicit",
+    "Preserve existing projection and path bounds outside the requested extension"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Body and SSA return 42 at 4096 bytes",
+    "4097 bytes fails elaboration"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "The 1024-byte policy bound rejects a combined header and declaration projection."
+  ],
+  "identity": "mncs:0.2:capability-gap:57e17d19ef214db32daf33b62d01e1a2b42e8f97f76aeff544be4cac73ec0904"
+}

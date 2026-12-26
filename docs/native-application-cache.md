@@ -258,10 +258,15 @@ A structured projection can preserve the type of a field even when its
 value is unsuitable for ordinary typed decoding. The rule `{"inspect":"value"}`
 returns `kind`, `text`, `blank` and `integer`. The possible kinds are
 `missing`, `null`, `boolean`, `integer`, `unsigned` (above signed 64-bit range),
-`float`, `string`, `array` and `object`. Only strings supply text and a
+`float`, `string`, `array` and `object`. By default only strings supply text and a
 Unicode whitespace test. Only signed 64-bit integers supply the numeric
 field. Other fields have empty, false or zero defaults. Check the kind
 before consuming them.
+
+Add `"scalar_text":true` to a value or values rule to include the JSON
+spelling of booleans and numbers in `text`. The original kind and integer
+fields are unchanged. The text byte limit also applies to rendered scalars.
+Null, missing, array and object values still have empty text.
 
 The rules `{"inspect":"values"}` and `{"inspect":"rows"}` return the field
 kind and an `items` array. Non-arrays have no items. Values inspect each

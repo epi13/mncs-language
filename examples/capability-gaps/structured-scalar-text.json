@@ -1,0 +1,32 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.structured/scalar-text",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "ecf44974f23873635296b1846b801e1c2aa804b4",
+  "source_artifact": "sha256:ea5c399b268a613f6ff8ef7ee8893abdc9982c7ef3551872db42face70871376",
+  "source_location": "<local-path>/manifest_review.mncs",
+  "requested_semantics": "Preserve the source scalar kind and its display text in one inspected value.",
+  "obstruction": "runtime",
+  "active_profile": "0.19",
+  "backends": [
+    "mncs run-app"
+  ],
+  "closest_supported_semantics": "Boolean and numeric inspection returns empty text with no opt-in rendering.",
+  "reproducer": "Project {\"kind\":true} using {\"kind\":{\"inspect\":\"value\",\"scalar_text\":true}}.",
+  "protected_properties": [
+    "Keep structured read authority explicit",
+    "Preserve existing projection and path bounds outside the requested extension"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "The boolean remains typed and displays true",
+    "Legacy inspection retains empty text"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "Boolean and numeric inspection returns empty text with no opt-in rendering."
+  ],
+  "identity": "mncs:0.2:capability-gap:1548e7f7962f0335ecdae87bafcab4aea2140e425124562a69285c0ab379b64e"
+}

@@ -135,8 +135,15 @@ fn inspected_kind(value: Option<&JsonValue>) -> &'static str {
     }
 }
 
-fn inspect_value(value: Option<&JsonValue>, text_limit: Option<usize>) -> JsonValue {
-    let text = value.and_then(JsonValue::as_str);
+fn inspect_value(value: Option<&JsonValue>, spec: &Inspection<'_>) -> JsonValue {
+    let rendered = match value {
+        Some(v @ (JsonValue::Bool(_) | JsonValue::Number(_))) if spec.scalar_text => {
+            Some(v.to_string())
+        }
+        _ => None,
+    };
+    let text = value.and_then(JsonValue::as_str).or(rendered.as_deref());
+    let text_limit = spec.text_limit;
     let overflow = text_limit.is_some_and(|limit| text.is_some_and(|s| s.len() > limit));
     let mut inspected = serde_json::json!({
         "kind": inspected_kind(value),
@@ -154,6 +161,7 @@ struct Inspection<'a> {
     mode: &'a str,
     limit: usize,
     text_limit: Option<usize>,
+    scalar_text: bool,
 }
 
 fn inspection_rule(rule: &JsonValue) -> Option<Inspection<'_>> {
@@ -163,10 +171,12 @@ fn inspection_rule(rule: &JsonValue) -> Option<Inspection<'_>> {
         mode,
         limit: STRUCTURED_MAX_COLLECTION,
         text_limit: None,
+        scalar_text: false,
     };
     for (name, value) in object {
         match (mode, name.as_str()) {
             ("value" | "values" | "rows", "inspect") => {}
+            ("value" | "values", "scalar_text") => spec.scalar_text = value.as_bool()?,
             ("values", "limit") => {
                 let limit = usize::try_from(value.as_u64()?).ok()?;
                 if !(1..=STRUCTURED_MAX_COLLECTION).contains(&limit) {
@@ -188,13 +198,9 @@ fn inspection_rule(rule: &JsonValue) -> Option<Inspection<'_>> {
 }
 
 fn inspect_field(value: Option<JsonValue>, spec: Inspection<'_>) -> JsonValue {
-    let Inspection {
-        mode,
-        limit,
-        text_limit,
-    } = spec;
+    let Inspection { mode, limit, .. } = spec;
     if mode == "value" {
-        return inspect_value(value.as_ref(), text_limit);
+        return inspect_value(value.as_ref(), &spec);
     }
     let kind = inspected_kind(value.as_ref());
     let items = match value {
@@ -208,7 +214,7 @@ fn inspect_field(value: Option<JsonValue>, spec: Inspection<'_>) -> JsonValue {
         .into_iter()
         .map(|item| {
             if mode == "values" {
-                return inspect_value(Some(&item), text_limit);
+                return inspect_value(Some(&item), &spec);
             }
             let mut row = Map::new();
             let is_object = item.is_object();
@@ -1913,6 +1919,37 @@ mod tests {
     }
 
     #[test]
+    fn scalar_text_preserves_kind_and_honors_byte_limits() {
+        for raw in [
+            include_str!("../../../examples/capability-gaps/structured-scalar-text.json"),
+            include_str!("../../../examples/capability-gaps/structured-projection-width.json"),
+        ] {
+            let gap: crate::CapabilityGap = serde_json::from_str(raw).unwrap();
+            gap.verify_identity().unwrap();
+        }
+        let mut data = serde_json::json!({"a":[true,42,-3.5,"abc",null,false],"b":true,"c":123});
+        apply_projection(&mut data, br#"{"a":{"inspect":"values","scalar_text":true,"text_limit":4},"b":{"inspect":"value"},"c":{"inspect":"value","scalar_text":true}}"#).unwrap();
+        let items = &data["a"]["items"];
+        assert_eq!(items[0]["text"], "true");
+        assert_eq!(items[0]["kind"], "boolean");
+        assert_eq!(items[1]["integer"], 42);
+        assert_eq!(items[1]["text"], "42");
+        assert_eq!(items[2]["text"], "-3.5");
+        assert_eq!(items[3]["text"], "abc");
+        assert_eq!(items[4]["text"], "");
+        assert_eq!(items[5]["overflow"], true);
+        assert_eq!(items[5]["text"], "");
+        assert_eq!(data["b"]["text"], "");
+        assert_eq!(data["c"]["text"], "123");
+        assert!(
+            apply_projection(&mut data, br#"{"a":{"inspect":"rows","scalar_text":true}}"#).is_err()
+        );
+        assert!(
+            apply_projection(&mut data, br#"{"a":{"inspect":"value","scalar_text":1}}"#).is_err()
+        );
+    }
+
+    #[test]
     fn publish_external_capture_is_checked_before_replacement() {
         let root = tempfile_path("structured-publish");
         std::fs::create_dir_all(&root).unwrap();
@@ -2572,9 +2609,7 @@ mod tests {
                 .iter()
                 .map(|x| x["kind"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            [
-                "boolean", "integer", "integer", "float", "null", "object", "array", "unsigned"
-            ]
+            ["boolean", "integer", "integer", "float", "null", "object", "array", "unsigned"]
         );
         assert_eq!(items[2]["integer"], -2);
         for policy in [
