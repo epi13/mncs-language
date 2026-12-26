@@ -787,6 +787,8 @@ pub enum AstExpr {
         path: Box<AstExpr>,
         schema: Box<AstExpr>,
         value: Box<AstExpr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pointer: Option<Box<AstExpr>>,
         span: SourceSpan,
     },
     /// Binary64 trigonometry `sin(x)` / `cos(x)` (Profile 0.12). The
@@ -3815,7 +3817,17 @@ impl<'a> Parser<'a> {
                 );
                 None
             }
-            ("structured_write", 3) => {
+            ("structured_write", 3) | ("structured_publish", 4) => {
+                if arguments.len() == 4
+                    && !profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19)
+                {
+                    self.error(
+                        "MNP219",
+                        "structured_publish requires source profile 0.19 or later",
+                        vec![TokenKind::RightParen],
+                    );
+                    return None;
+                }
                 if !profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_18) {
                     self.error(
                         "MNP219",
@@ -3831,11 +3843,20 @@ impl<'a> Parser<'a> {
                     return None;
                 };
                 Some(AstExpr::StructuredWrite {
+                    pointer: iter.next().map(Box::new),
                     path: Box::new(path),
                     schema: Box::new(schema),
                     value: Box::new(value),
                     span,
                 })
+            }
+            ("structured_publish", _) => {
+                self.error(
+                    "MNP220",
+                    "structured_publish requires path, schema, pages and JSON pointer",
+                    vec![TokenKind::RightParen],
+                );
+                None
             }
             ("structured_write", _) => {
                 self.error(
@@ -4422,16 +4443,8 @@ impl<'a> Parser<'a> {
     }
 
     fn at_record_literal(&self) -> bool {
-        match self.peek_kind(1) {
-            Some(TokenKind::DotDot) => true,
-            Some(TokenKind::Identifier | TokenKind::TestKeyword) => {
-                matches!(self.peek_kind(2), Some(TokenKind::Colon))
-            }
-            Some(TokenKind::NextKeyword) if self.admits_contextual_next() => {
-                matches!(self.peek_kind(2), Some(TokenKind::Colon))
-            }
-            _ => false,
-        }
+        self.peek_kind(1) == Some(TokenKind::DotDot)
+            || (self.field_name_at(1) && self.peek_kind(2) == Some(TokenKind::Colon))
     }
 
     /// After `Type.Variant`, does a `{` open a payload construction? The
@@ -4441,16 +4454,8 @@ impl<'a> Parser<'a> {
         if self.current_kind() != Some(TokenKind::LeftBrace) {
             return false;
         }
-        match self.peek_kind(1) {
-            Some(TokenKind::Identifier | TokenKind::TestKeyword) => {
-                matches!(self.peek_kind(2), Some(TokenKind::Colon))
-            }
-            Some(TokenKind::NextKeyword) if self.admits_contextual_next() => {
-                matches!(self.peek_kind(2), Some(TokenKind::Colon))
-            }
-            Some(TokenKind::RightBrace) => true,
-            _ => false,
-        }
+        self.peek_kind(1) == Some(TokenKind::RightBrace)
+            || (self.field_name_at(1) && self.peek_kind(2) == Some(TokenKind::Colon))
     }
 
     fn peek_kind(&self, offset: usize) -> Option<TokenKind> {
@@ -5190,7 +5195,9 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Identifier | TokenKind::TestKeyword) => {
                 self.identifier_like(code, message)
             }
-            Some(TokenKind::NextKeyword | TokenKind::RecordKeyword) if self.is_field_name() => {
+            Some(TokenKind::NextKeyword | TokenKind::RecordKeyword | TokenKind::ModuleKeyword)
+                if self.is_field_name() =>
+            {
                 let index = self.significant[self.cursor];
                 self.cursor += 1;
                 let token = &self.tokens[index];
@@ -5208,13 +5215,20 @@ impl<'a> Parser<'a> {
 
     /// Whether the cursor sits on a field/member name (`field_name`).
     fn is_field_name(&self) -> bool {
+        self.field_name_at(0)
+    }
+
+    fn field_name_at(&self, offset: usize) -> bool {
         matches!(
-            self.current_kind(),
+            self.peek_kind(offset),
             Some(TokenKind::Identifier | TokenKind::TestKeyword)
         ) || (self.admits_contextual_next()
-            && matches!(self.current_kind(), Some(TokenKind::NextKeyword)))
+            && matches!(self.peek_kind(offset), Some(TokenKind::NextKeyword)))
             || (profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19)
-                && matches!(self.current_kind(), Some(TokenKind::RecordKeyword)))
+                && matches!(
+                    self.peek_kind(offset),
+                    Some(TokenKind::RecordKeyword | TokenKind::ModuleKeyword)
+                ))
     }
 
     /// Consume a name token that is normally an identifier but is reserved as
@@ -5669,6 +5683,7 @@ fn is_profile08_intrinsic(name: &str) -> bool {
             | "structured_read_identity"
             | "provider_call"
             | "structured_write"
+            | "structured_publish"
             | "ed25519_verify"
             | "vector"
             | "splat"
@@ -5866,6 +5881,21 @@ mod tests {
             "mncs.core.identity",
             "mncs.forge.identity.v1"
         ));
+    }
+
+    #[test]
+    fn module_is_contextual_in_profile_019_fields() {
+        for profile in ["0.18", "0.19"] {
+            let envelope = SourceEnvelope::inline(SourceArtifactKind::Program,"wire",
+                format!("mncs {profile}; module example.wire; record Target {{ module: u64 }} fn read() -> (result: u64) {{ let t: Target = Target {{ module: 3 }}; return t.module; }}"));
+            let parsed = parse(&envelope);
+            assert_eq!(
+                parsed.is_valid(),
+                profile == "0.19",
+                "{:?}",
+                parsed.diagnostics
+            );
+        }
     }
 
     #[test]

@@ -5293,11 +5293,15 @@ fn calls_in_expr(expr: &AstExpr, calls: &mut BTreeSet<String>) {
             path,
             schema,
             value,
+            pointer,
             ..
         } => {
             calls_in_expr(path, calls);
             calls_in_expr(schema, calls);
             calls_in_expr(value, calls);
+            if let Some(pointer) = pointer {
+                calls_in_expr(pointer, calls);
+            }
         }
         AstExpr::HostWrite { view, .. } => calls_in_expr(view, calls),
         AstExpr::FloatIntrinsic { argument, .. } => calls_in_expr(argument, calls),
@@ -8251,18 +8255,7 @@ impl<'a> BodyBuilder<'a> {
         }
         let capability =
             self.check_host_authority("structured_read", "MNE288", "MNE289", span, diagnostics)?;
-        let pages_binding = self.elaborate_expr(pages, None, env, diagnostics)?;
-        let valid = matches!(&pages_binding.ty, BodyType::Sequence { element, bound }
-            if bound.ceiling() <= 1024 && matches!(element.as_ref(), BodyType::Sequence { element, bound }
-                if bound.ceiling() <= 4096 && **element == BodyType::Byte));
-        if !valid {
-            diagnostics.push(elaboration_diagnostic(
-                "MNE290",
-                "structured_decode requires up to 1024 pages of at most 4096 bytes",
-                pages.span(),
-            ));
-            return None;
-        }
+        let pages_binding = self.elaborate_capture_pages(pages, env, diagnostics)?;
         let pointer_binding = self.elaborate_structured_view(
             pointer,
             "structured_decode pointer",
@@ -8438,11 +8431,33 @@ impl<'a> BodyBuilder<'a> {
     /// Elaborate the generic deterministic artifact encoder.  The result is
     /// the published byte count, so record-only execution can validate the
     /// exact document without performing a filesystem mutation.
+    fn elaborate_capture_pages(
+        &mut self,
+        pages: &AstExpr,
+        env: &mut BindingEnv,
+        diagnostics: &mut Vec<SourceDiagnostic>,
+    ) -> Option<ResolvedBinding> {
+        let pages_binding = self.elaborate_expr(pages, None, env, diagnostics)?;
+        let valid = matches!(&pages_binding.ty, BodyType::Sequence { element, bound }
+            if bound.ceiling() <= 1024 && matches!(element.as_ref(), BodyType::Sequence { element, bound }
+                if bound.ceiling() <= 4096 && **element == BodyType::Byte));
+        if !valid {
+            diagnostics.push(elaboration_diagnostic(
+                "MNE290",
+                "structured capture requires up to 1024 pages of at most 4096 bytes",
+                pages.span(),
+            ));
+            return None;
+        }
+        Some(pages_binding)
+    }
+
     fn elaborate_structured_write(
         &mut self,
         path: &AstExpr,
         schema: &AstExpr,
         value: &AstExpr,
+        pointer: Option<&AstExpr>,
         span: SourceSpan,
         expected: Option<&BodyType>,
         env: &mut BindingEnv,
@@ -8478,24 +8493,44 @@ impl<'a> BodyBuilder<'a> {
             env,
             diagnostics,
         )?;
-        let value_binding = self.elaborate_expr(value, None, env, diagnostics)?;
-        if value_binding.ty.has_unresolved_named() || value_binding.ty.contains_generic_parameter()
-        {
-            diagnostics.push(elaboration_diagnostic(
-                "MNE297",
-                "structured_write requires a resolved typed value",
-                value.span(),
-            ));
-            return None;
-        }
-        let id = self.new_value("structured_write");
+        let mut operands = vec![path_binding.id, schema_binding.id];
+        let operation = if let Some(pointer) = pointer {
+            operands.push(self.elaborate_capture_pages(value, env, diagnostics)?.id);
+            operands.push(
+                self.elaborate_structured_view(
+                    pointer,
+                    "structured_publish pointer",
+                    1024,
+                    "MNE291",
+                    env,
+                    diagnostics,
+                )?
+                .id,
+            );
+            "structured_publish"
+        } else {
+            let value_binding = self.elaborate_expr(value, None, env, diagnostics)?;
+            if value_binding.ty.has_unresolved_named()
+                || value_binding.ty.contains_generic_parameter()
+            {
+                diagnostics.push(elaboration_diagnostic(
+                    "MNE297",
+                    "structured_write requires a resolved typed value",
+                    value.span(),
+                ));
+                return None;
+            }
+            operands.push(value_binding.id);
+            "structured_write"
+        };
+        let id = self.new_value(operation);
         self.push_operation(BodyOperation {
             id: id.clone(),
             kind: BodyOperationKind::HostCall {
                 capability,
-                operation: "structured_write".to_owned(),
+                operation: operation.to_owned(),
             },
-            operands: vec![path_binding.id, schema_binding.id, value_binding.id],
+            operands,
             results: vec![BodyValue {
                 id: id.clone(),
                 ty: result_ty.clone(),
@@ -11048,11 +11083,13 @@ impl<'a> BodyBuilder<'a> {
                 path,
                 schema,
                 value,
+                pointer,
                 span,
             } => self.elaborate_structured_write(
                 path,
                 schema,
                 value,
+                pointer.as_deref(),
                 *span,
                 expected,
                 env,

@@ -81,3 +81,26 @@ names may occupy at most 1 MiB in total. Exceeding a bound or encountering
 a traversal error rejects the request without returning a partial listing.
 A listing confers no permission to read file contents. It records the
 ordered names' digest and gives no atomicity guarantee for a changing tree.
+
+## Captured external artifacts
+
+`structured_publish(path, schema, pages, pointer) -> u64` selects an
+existing external JSON object in captured byte pages. For example a tool
+can pass the artifact inside a compiler reply to a second process without
+reconstructing its implementation-specific fields. The selected object
+must carry the requested string `schema_version`. The nominal envelope
+`mncs.structured-artifact/1` requires a typed writer and is refused here.
+
+The operation requires the declared `structured_write` effect and a
+structured artifact grant. The relative path and UTF-8 JSON pointer each
+accept up to 1024 bytes. The schema accepts up to 64 bytes. An empty
+pointer selects the root. As with `structured_decode`, the input accepts
+up to 1024 pages of 4096 bytes and the whole document must fit the
+structured JSON limits. The selected object is reserialized as compact
+JSON. The output byte count and digest refer to that serialization.
+Consumers remain responsible for validating domain identities. Realized
+writes replace the destination atomically after validation. Observation
+alone leaves the destination untouched.
+
+Profile 0.19 also accepts `module` as a field name in record declarations,
+literals and projections so wire records can name a qualified target.

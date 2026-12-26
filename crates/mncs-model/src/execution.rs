@@ -6946,7 +6946,7 @@ fn execute_operation(
                     }
                 }
             }
-            if operation_id == "structured_write" {
+            if operation_id == "structured_write" || operation_id == "structured_publish" {
                 let Some(value_binding) = operation.operands.get(2) else {
                     result.fail(
                         ExecutionStatus::InvalidRequest,
@@ -7005,9 +7005,18 @@ fn execute_operation(
                         return Some(result.clone());
                     }
                 };
-                match crate::structured::structured_write_value(
-                    program, value_type, &value, grant, &path, &schema, !observing,
-                ) {
+                let publication = if operation_id == "structured_publish" {
+                    let pointer =
+                        structured_view_operand(operation, &values, 3, 1024, "JSON pointer");
+                    crate::structured::publish_pages(
+                        grant, &path, &schema, &value, pointer, !observing,
+                    )
+                } else {
+                    crate::structured::structured_write_value(
+                        program, value_type, &value, grant, &path, &schema, !observing,
+                    )
+                };
+                match publication {
                     Ok((returned, effect)) => {
                         values.insert(operation.results[0].id.clone(), returned);
                         result.effects.push(ExecutionEffectEvent {

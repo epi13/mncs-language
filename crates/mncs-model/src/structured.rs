@@ -331,7 +331,48 @@ pub fn structured_write_value(
     } else {
         structured_external_document(&schema, json_value)?
     };
-    let bytes = serde_json::to_vec(&envelope).map_err(|error| {
+    publish_document(grant, artifact_path, schema, &envelope, realize)
+}
+
+/// Publish only an existing schema-labelled external document. A captured
+/// value cannot supply the type witness for a nominal artifact.
+pub(crate) fn publish_pages(
+    grant: &HostGrant,
+    path: &[u8],
+    schema: &[u8],
+    pages: &ExecutionValue,
+    pointer: Result<Vec<u8>, String>,
+    realize: bool,
+) -> Result<(ExecutionValue, StructuredEffect), StructuredFail> {
+    let schema = schema_label(schema)?;
+    if schema == STRUCTURED_ARTIFACT_SCHEMA_VERSION {
+        return Err(StructuredFail::invalid(
+            "structured_publish requires an external schema".to_owned(),
+        ));
+    }
+    let artifact_path = resolve_artifact_path(grant, path, true)?;
+    let document = capture_json(Some(pages)).map_err(StructuredFail::invalid)?;
+    let pointer = String::from_utf8(pointer.map_err(StructuredFail::invalid)?)
+        .map_err(|_| StructuredFail::invalid("invalid UTF-8 JSON pointer".to_owned()))?;
+    let selected = document
+        .pointer(&pointer)
+        .ok_or_else(|| StructuredFail::invalid("unresolved JSON pointer".to_owned()))?;
+    if selected.get("schema_version").and_then(JsonValue::as_str) != Some(schema.as_str()) {
+        return Err(StructuredFail::invalid(
+            "structured_publish schema mismatch".to_owned(),
+        ));
+    }
+    publish_document(grant, artifact_path, schema, selected, realize)
+}
+
+fn publish_document(
+    grant: &HostGrant,
+    artifact_path: ArtifactPath,
+    schema: String,
+    envelope: &JsonValue,
+    realize: bool,
+) -> Result<(ExecutionValue, StructuredEffect), StructuredFail> {
+    let bytes = serde_json::to_vec(envelope).map_err(|error| {
         StructuredFail::invalid(format!(
             "structured_write could not encode the typed value: {error}"
         ))
@@ -510,12 +551,7 @@ fn resolve_artifact_path(
 }
 
 /// Typed in-memory projection. No artifact lookup or schema inference.
-pub(crate) fn decode_pages(
-    program: &Program,
-    expected: &BodyType,
-    pages: Option<&ExecutionValue>,
-    pointer: Result<Vec<u8>, String>,
-) -> Result<ExecutionValue, String> {
+fn capture_json(pages: Option<&ExecutionValue>) -> Result<JsonValue, String> {
     let Some(ExecutionValue::Sequence { values }) = pages else {
         return Err("structured_decode requires byte pages".into());
     };
@@ -537,10 +573,20 @@ pub(crate) fn decode_pages(
             bytes.push(u8::try_from(*value).map_err(|_| "invalid byte")?);
         }
     }
-    let pointer = String::from_utf8(pointer?).map_err(|_| "invalid UTF-8 JSON pointer")?;
     let json: JsonValue =
         serde_json::from_slice(&bytes).map_err(|err| format!("invalid captured JSON: {err}"))?;
     enforce_json_bounds(&json).map_err(|err| format!("{err:?}"))?;
+    Ok(json)
+}
+
+pub(crate) fn decode_pages(
+    program: &Program,
+    expected: &BodyType,
+    pages: Option<&ExecutionValue>,
+    pointer: Result<Vec<u8>, String>,
+) -> Result<ExecutionValue, String> {
+    let pointer = String::from_utf8(pointer?).map_err(|_| "invalid UTF-8 JSON pointer")?;
+    let json = capture_json(pages)?;
     let value = json.pointer(&pointer).ok_or("unresolved JSON pointer")?;
     decode_typed_value(program, expected, value, 0, true, None)
         .map_err(|err| format!("invalid JSON projection: {err:?}"))
@@ -1537,6 +1583,72 @@ mod tests {
     use super::*;
     use crate::{record_type_id, IntegerType, RecordField, RecordType};
 
+    fn capture(bytes: &[u8]) -> ExecutionValue {
+        ExecutionValue::Sequence {
+            values: bytes
+                .chunks(7)
+                .map(|chunk| ExecutionValue::Sequence {
+                    values: chunk
+                        .iter()
+                        .map(|byte| ExecutionValue::Byte {
+                            value: i128::from(*byte),
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        }
+    }
+
+    #[test]
+    fn publish_external_capture_is_checked_before_replacement() {
+        let root = tempfile_path("structured-publish");
+        std::fs::create_dir_all(&root).unwrap();
+        let grant = HostGrant {
+            capability: "artifact".into(),
+            locator: root.to_string_lossy().into_owned(),
+            bytes: vec![],
+        };
+        let bytes = br#"{"nested":{"schema_version":"example.product/1","payload":[true,42]}}"#;
+        let write = |path: &[u8], schema: &[u8], pointer: &[u8], realize: bool| {
+            publish_pages(
+                &grant,
+                path,
+                schema,
+                &capture(bytes),
+                Ok(pointer.to_vec()),
+                realize,
+            )
+        };
+        let path = b"output.json";
+        let schema = b"example.product/1";
+        let selected = b"/nested";
+        let file = root.join("output.json");
+        std::fs::write(&file, b"prior").unwrap();
+        let observed = write(path, schema, selected, false).unwrap();
+        assert!(write(path, b"other/1", selected, true).is_err());
+        assert!(write(
+            path,
+            STRUCTURED_ARTIFACT_SCHEMA_VERSION.as_bytes(),
+            selected,
+            true
+        )
+        .is_err());
+        assert!(write(path, schema, b"/missing", true).is_err());
+        assert!(write(b"../output.json", schema, selected, true).is_err());
+        assert!(publish_pages(&grant, path, schema, &capture(b"{"), Ok(vec![]), true).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"prior");
+        let committed = write(path, schema, selected, true).unwrap();
+        assert_eq!(observed.0, committed.0);
+        assert_eq!(observed.1.provenance, committed.1.provenance);
+        assert_eq!(
+            serde_json::from_slice::<JsonValue>(&std::fs::read(file).unwrap()).unwrap(),
+            serde_json::from_slice::<JsonValue>(bytes).unwrap()["nested"]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn decode_pages_projects_across_chunks_and_refuses_bad_inputs() {
         let (program, ty) = program();
@@ -1544,21 +1656,7 @@ mod tests {
             unreachable!()
         };
         let decode = |bytes: &[u8], pointer: &[u8]| {
-            let pages = ExecutionValue::Sequence {
-                values: bytes
-                    .chunks(7)
-                    .map(|chunk| ExecutionValue::Sequence {
-                        values: chunk
-                            .iter()
-                            .map(|byte| ExecutionValue::Byte {
-                                value: i128::from(*byte),
-                            })
-                            .collect::<Vec<_>>()
-                            .into(),
-                    })
-                    .collect::<Vec<_>>()
-                    .into(),
-            };
+            let pages = capture(bytes);
             decode_pages(&program, &ty, Some(&pages), Ok(pointer.to_vec()))
         };
         let doc = br#"{"a/b":[{"count":7,"name":"native","extra":true}]}"#;

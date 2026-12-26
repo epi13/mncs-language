@@ -1128,7 +1128,7 @@ pub fn host_call_effect_kind(operation: &str) -> &'static str {
         "structured_read" | "structured_decode" => "structured_read",
         "structured_read_identity" => "structured_read",
         "provider_call" => "provider_call",
-        "structured_write" => "structured_write",
+        "structured_write" | "structured_publish" => "structured_write",
         "ed25519_verify" => "ed25519_verify",
         "blob_append" => "host_write",
         "fs_list_files" | "fs_list_count" | "fs_entry_name_at" | "fs_entry_kind_at"
@@ -1161,6 +1161,7 @@ pub fn host_call_arity(operation: &str) -> Option<usize> {
         "structured_read_identity" => Some(3),
         "provider_call" => Some(2),
         "structured_write" => Some(3),
+        "structured_publish" => Some(4),
         "ed25519_verify" | "fs_read_bytes_at" | "fs_write_bytes_at" => Some(3),
         _ => None,
     }

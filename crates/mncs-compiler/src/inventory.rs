@@ -400,6 +400,13 @@ fn compiler_operations() -> Vec<CompilerOperation> {
             "0.18",
         ),
         (
+            "structured_publish",
+            4,
+            "structured_write",
+            "structured_artifact_grant",
+            "0.19",
+        ),
+        (
             "structured_write",
             3,
             "structured_write",

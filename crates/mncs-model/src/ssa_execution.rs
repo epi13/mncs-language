@@ -3999,7 +3999,7 @@ fn execute_instruction(
                     }
                 }
             }
-            if operation == "structured_write" {
+            if operation == "structured_write" || operation == "structured_publish" {
                 let Some(output) = instruction.outputs.first() else {
                     result.fail(
                         ExecutionStatus::InvalidRequest,
@@ -4066,9 +4066,23 @@ fn execute_instruction(
                         return true;
                     }
                 };
-                match crate::structured::structured_write_value(
-                    program, value_type, &value, grant, &path, &schema, !observing,
-                ) {
+                let publication = if operation == "structured_publish" {
+                    let pointer = crate::execution::structured_view_operand_ssa(
+                        &instruction.inputs,
+                        values,
+                        3,
+                        1024,
+                        "JSON pointer",
+                    );
+                    crate::structured::publish_pages(
+                        grant, &path, &schema, &value, pointer, !observing,
+                    )
+                } else {
+                    crate::structured::structured_write_value(
+                        program, value_type, &value, grant, &path, &schema, !observing,
+                    )
+                };
+                match publication {
                     Ok((returned, effect)) => {
                         values.insert_ref(&output.identity, returned);
                         result.effects.push(ExecutionEffectEvent {

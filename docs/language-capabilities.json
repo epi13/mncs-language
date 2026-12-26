@@ -240,6 +240,13 @@
         "name": "provider_call"
       },
       {
+        "arity": 4,
+        "capability_kind": "structured_artifact_grant",
+        "effect": "structured_write",
+        "introduced_profile": "0.19",
+        "name": "structured_publish"
+      },
+      {
         "arity": 3,
         "capability_kind": "structured_artifact_grant",
         "effect": "structured_write",
@@ -761,7 +768,7 @@
         "name": "vector"
       }
     ],
-    "inventory_identity": "sha256:5f068168be5a3314a2db9d2fd74a3314a245fabae0b3f6c38c2e9cd12c9379df",
+    "inventory_identity": "sha256:9a50e80077bb0d23c9de01c00930f257ce45c1bf7e9c33303736ac7c5af3cf96",
     "profiles": [
       {
         "features": [
@@ -1106,7 +1113,7 @@
       }
     ],
     "schema_version": "mncs.language-inventory/1",
-    "source_identity": "sha256:52e641effda60a2ca55fff452829206eea4243d281b80e824a1ba83aea30dc9e",
+    "source_identity": "sha256:50bf475d2e501c6a9bd11821548068172f74b0af9ead3991106ab44bd1aa36e3",
     "syntax_features": [
       "acyclic_calls",
       "atomic_artifact_publication",
@@ -1234,8 +1241,8 @@
       }
     ]
   },
-  "compiler_inventory_identity": "sha256:5f068168be5a3314a2db9d2fd74a3314a245fabae0b3f6c38c2e9cd12c9379df",
-  "content_identity": "sha256:21ab142c50872f29f2bdac3bb857763b56fc28971a9516935ba255d5b275c4d2",
+  "compiler_inventory_identity": "sha256:9a50e80077bb0d23c9de01c00930f257ce45c1bf7e9c33303736ac7c5af3cf96",
+  "content_identity": "sha256:c88441c6887ac63216cfa7e1d12d2371d52f8998a08654571de9e0e1922b44d6",
   "current_profile": "0.19",
   "examples": [
     {
@@ -10280,10 +10287,10 @@
   },
   "provenance": [
     {
-      "inventory_identity": "sha256:5f068168be5a3314a2db9d2fd74a3314a245fabae0b3f6c38c2e9cd12c9379df",
+      "inventory_identity": "sha256:9a50e80077bb0d23c9de01c00930f257ce45c1bf7e9c33303736ac7c5af3cf96",
       "kind": "compiler_language_inventory",
       "path": "compiler:language-inventory",
-      "source_identity": "sha256:52e641effda60a2ca55fff452829206eea4243d281b80e824a1ba83aea30dc9e"
+      "source_identity": "sha256:50bf475d2e501c6a9bd11821548068172f74b0af9ead3991106ab44bd1aa36e3"
     },
     {
       "kind": "canonical_example",
