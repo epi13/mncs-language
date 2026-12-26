@@ -13,6 +13,7 @@ serde_json.workspace = true
 toml_edit.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
+getrandom.workspace = true
 # Verify-only Ed25519 (HARNESS-PRESSURE-006). Only verification entry
 # points are used; no signing API is imported anywhere in this crate.
 ed25519-dalek.workspace = true
@@ -21,4 +22,3 @@ ed25519-dalek.workspace = true
 # path; the value never crosses the portability boundary unguarded.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-getrandom.workspace = true
