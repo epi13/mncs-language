@@ -8104,7 +8104,7 @@ impl<'a> BodyBuilder<'a> {
         let policy_binding = self.elaborate_structured_view(
             projection,
             "structured_project projection policy",
-            1024,
+            mncs_model::structured::STRUCTURED_PROJECTION_MAX_BYTES as u32,
             "MNE300",
             env,
             diagnostics,

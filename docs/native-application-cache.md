@@ -153,7 +153,7 @@ when no other argument establishes the capacity.
 
 `structured_project(path, schema, policy)` requires structured read authority.
 It checks the external schema before projecting into the expected type.
-The policy is a JSON object of up to 1024 bytes. Dot-separated keys name
+The policy is a JSON object of up to 4096 bytes. The path limit remains 1024 bytes. Dot-separated keys name
 fields and `*` visits each array element. String rules rename a sibling,
 rejecting conflicting names. Numbers, booleans and empty objects supply
 missing or null fields. Parent defaults apply before child defaults.

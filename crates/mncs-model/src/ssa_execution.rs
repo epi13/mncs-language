@@ -3934,7 +3934,7 @@ fn execute_instruction(
                         values,
                         2,
                         if operation == "structured_project" {
-                            1024
+                            crate::structured::STRUCTURED_PROJECTION_MAX_BYTES
                         } else {
                             256
                         },

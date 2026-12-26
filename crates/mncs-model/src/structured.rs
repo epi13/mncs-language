@@ -19,6 +19,8 @@ use crate::{BodyType, FiniteType, Program, RecordType, SemanticId, SequenceBound
 
 /// External artifact schema for the generic structured transport.
 pub const STRUCTURED_ARTIFACT_SCHEMA_VERSION: &str = "mncs.structured-artifact/1";
+/// Maximum size of a structured_project field policy, independent of path widths.
+pub const STRUCTURED_PROJECTION_MAX_BYTES: usize = 4096;
 /// Maximum bytes read or published for one structured artifact.
 pub const STRUCTURED_ARTIFACT_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum decoded JSON nesting depth.
@@ -438,7 +440,7 @@ fn project_at(
 }
 
 fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), StructuredFail> {
-    if policy.len() > 1024 {
+    if policy.len() > STRUCTURED_PROJECTION_MAX_BYTES {
         return Err(StructuredFail::invalid("projection policy too large"));
     }
     let rules: std::collections::BTreeMap<String, JsonValue> = serde_json::from_slice(policy)

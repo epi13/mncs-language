@@ -6901,7 +6901,7 @@ fn execute_operation(
                         &values,
                         2,
                         if operation_id == "structured_project" {
-                            1024
+                            crate::structured::STRUCTURED_PROJECTION_MAX_BYTES
                         } else {
                             256
                         },
