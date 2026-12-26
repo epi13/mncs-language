@@ -2238,7 +2238,10 @@ fn validate_operation(
                 ));
             }
             for (index, operand) in operation.operands.iter().enumerate() {
-                if available.get(operand) != Some(element_type.as_ref()) {
+                if !available
+                    .get(operand)
+                    .is_some_and(|actual| actual.is_compatible_with(element_type))
+                {
                     errors.push(body_diagnostic(
                         "MNB083",
                         format!("{path}.operands[{index}]"),

@@ -1,0 +1,11 @@
+mncs 0.19;
+module example.view_elements;
+
+fn size(value: [byte; up_to 4]) -> (result: u64) {
+    let pages: [[byte; up_to 8]; up_to 2] = [value, value];
+    return pages[0].len + pages[1].len;
+}
+
+fn run() -> (result: u64) {
+    return size([1,2,3]);
+}

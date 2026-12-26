@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "typing.sequence/view-elements",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "7cca923977cc776d746209be88762ae3625710bf",
+  "source_artifact": "sha256:108ec1f99a17730c3ec1919da9cbd3d8298c19515976fcb21fe2404e8268e8a5",
+  "source_location": "<local-path>/examples/view-elements.mncs",
+  "requested_semantics": "Allow capacity widening of bounded view elements in sequence construction.",
+  "obstruction": "semantic_validation",
+  "active_profile": "0.19",
+  "backends": [
+    "body",
+    "ssa"
+  ],
+  "closest_supported_semantics": "Only the identical element bound passes MNB083 at this revision.",
+  "reproducer": "Construct two up_to 8 byte views from an up_to 4 parameter.",
+  "protected_properties": [
+    "Do not change runtime view lengths",
+    "Preserve exact sequence bounds"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Body and SSA return the sum of the actual lengths",
+    "Reject oversized narrowed values and mismatched element types"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "MNB083 rejects safe widening at the recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:819e9e79c681ffba0f7dc679616c4b6ec0ee25d5b5d84352a712ae4a607a13a7"
+}
