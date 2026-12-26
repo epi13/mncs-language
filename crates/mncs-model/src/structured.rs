@@ -491,6 +491,14 @@ fn project_at(
 }
 
 fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), StructuredFail> {
+    project_with_limit(document, policy, STRUCTURED_MAX_NODES)
+}
+
+fn project_with_limit(
+    document: &mut JsonValue,
+    policy: &[u8],
+    node_limit: usize,
+) -> Result<(), StructuredFail> {
     if policy.len() > STRUCTURED_PROJECTION_MAX_BYTES {
         return Err(StructuredFail::invalid("projection policy too large"));
     }
@@ -529,7 +537,7 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
             return Err(StructuredFail::invalid("unsupported projection rule"));
         }
         project_at(document, &path, &rule)?;
-        enforce_json_bounds(document)?;
+        check_json_bounds(document, node_limit)?;
     }
     Ok(())
 }
@@ -947,7 +955,7 @@ pub(crate) fn decode_pages(
         .pointer_mut(&pointer)
         .ok_or("unresolved JSON pointer")?;
     if let Some(policy) = policy {
-        apply_projection(value, &policy?)
+        project_with_limit(value, &policy?, CAPTURE_MAX_NODES)
             .map_err(|err| format!("invalid capture policy: {err:?}"))?;
         check_json_bounds(value, CAPTURE_MAX_NODES).map_err(|err| format!("{err:?}"))?;
     }
@@ -2054,6 +2062,24 @@ mod tests {
             serde_json::from_slice::<JsonValue>(bytes).unwrap()["nested"]
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn projection_checks_intermediate_size_against_the_selected_budget() {
+        let block = JsonValue::Array(vec![JsonValue::Null; 4095]);
+        let mut rows = vec![block; 31];
+        rows.push(JsonValue::Array(vec![JsonValue::Null; 4093]));
+        let mut full = serde_json::json!({"rows":rows});
+        check_json_bounds(&full, CAPTURE_MAX_NODES).unwrap();
+        assert!(apply_projection(&mut full.clone(), br#"{"other":"rows"}"#).is_err());
+        // Reject an oversized intermediate even if a later rule shrinks it.
+        let err = project_with_limit(
+            &mut full,
+            br#"{"extra":1,"rows":{"inspect":"value"}}"#,
+            CAPTURE_MAX_NODES,
+        )
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("131072-node"));
     }
 
     #[test]

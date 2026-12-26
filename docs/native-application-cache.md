@@ -247,9 +247,11 @@ The width must be an integer from 4 through 4096. For example, projecting
 Chunks end on scalar boundaries. Empty strings yield an empty collection
 and a byte count of zero. The 1024-page limit still applies.
 
-Captured JSON for `structured_decode` and `structured_publish` can contain
+Captured JSON for `structured_decode`, `structured_decode_project` and
+`structured_publish` can contain
 up to 131,072 values across the entire document, including unselected
-subtrees. This accommodates compiler responses with embedded VM artifacts.
+subtrees. Each projection rule checks its intermediate result against the
+capture limit, even when a later rule would shrink the result. This accommodates compiler responses with embedded VM artifacts.
 Typed file reads and `structured_encode` retain the 32,768-value limit.
 Both paths retain the 4 MiB, depth 64, 8192-item collection and 1 MiB
 string limits. A published document can exceed the typed file read limit.

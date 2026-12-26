@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.structured/capture-rule-budget",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "e7ef772735b36d9a81318328d8347f312adc1bde",
+  "source_artifact": "sha256:a667d4c7c683154b71ee4db3ab57695176169dd64fff56e572aedd47a69fc711",
+  "source_location": "<local-path>/generation_vm.mncs",
+  "requested_semantics": "Check every intermediate projection of captured process output against the capture node limit.",
+  "obstruction": "runtime",
+  "active_profile": "0.19",
+  "backends": [
+    "body",
+    "ssa"
+  ],
+  "closest_supported_semantics": "Captured JSON accepts 131072 nodes but projecting a field reverts to the file limit of 32768.",
+  "reproducer": "Apply an alias then inspect an array of eight 4096-element rows using structured_decode_project. The alias fails before the array can be inspected.",
+  "protected_properties": [
+    "Keep file reads and encoding at 32768 nodes",
+    "Reject oversized intermediate projections even when the final output is smaller"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Body and SSA agree for a captured projection above 32768 nodes",
+    "At the 131072-node limit reject an extra default before a shrinking projection"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "Intermediate projections used the file budget before this change"
+  ],
+  "identity": "mncs:0.2:capability-gap:146ec48ab450d28547c70d12165e0b880e41508319b5d004843c0deae430b786"
+}

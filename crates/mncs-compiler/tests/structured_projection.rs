@@ -199,12 +199,85 @@ fn captured_projection_at_pointer_agrees_across_executors() {
         include_str!("../../../examples/capability-gaps/launcher-dispatch.json"),
         include_str!("../../../examples/capability-gaps/captured-projection.json"),
         include_str!("../../../examples/capability-gaps/object-pages.json"),
+        include_str!("../../../examples/capability-gaps/capture-rule-budget.json"),
         include_str!("../../../examples/capability-gaps/byte-view-comparison.json"),
     ] {
         let gap: mncs_model::CapabilityGap = serde_json::from_str(receipt).unwrap();
         gap.verify_identity().unwrap();
     }
     std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(body.status, ExecutionStatus::Returned, "{body:?}");
+    assert_eq!(body.status, ssa.status);
+    assert_eq!(body.returned, ssa.returned);
+    assert!(matches!(
+        body.returned[0],
+        ExecutionValue::Integer { value: 42, .. }
+    ));
+}
+
+#[test]
+fn capture_projection_keeps_the_capture_budget_in_both_executors() {
+    // The alias sorts before the large field is collapsed. Every
+    // intermediate document must use the same limit as the capture.
+    let policy = br#"{"answer":"original","rows":{"inspect":"value"}}"#;
+    let front = ReferenceCompiler::default().front_end(SourceEnvelope::inline(
+        SourceArtifactKind::Program,
+        "large-capture-projection",
+        format!(
+            "mncs 0.19;
+module example.capture;
+record Shape {{ kind: [byte; up_to 16] }}
+record Input {{ answer: u64, rows: Shape }}
+fn read(pages: [[byte; up_to 4096]; up_to 64]) -> (result: u64)
+    capability tree effect structured_read authorized_by tree
+{{
+    let input: Input = structured_decode_project(pages, [], {policy:?});
+    if input.rows.kind != [97,114,114,97,121] {{ return 0; }}
+    return input.answer;
+}}"
+        ),
+    ));
+    assert!(front.is_valid(), "{:?}", front.diagnostics);
+    let program = front.program.unwrap();
+    let block = format!("[{}]", vec!["0"; 4096].join(","));
+    let bytes = format!(r#"{{"original":42,"rows":[{}]}}"#, vec![block; 8].join(","));
+    let pages = ExecutionValue::Sequence {
+        values: bytes
+            .as_bytes()
+            .chunks(4096)
+            .map(|chunk| ExecutionValue::Sequence {
+                values: chunk
+                    .iter()
+                    .map(|byte| ExecutionValue::Byte {
+                        value: i128::from(*byte),
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    };
+    let request = ExecutionRequest {
+        schema_version: mncs_model::EXECUTION_REQUEST_SCHEMA_VERSION.to_owned(),
+        target: ExecutionTarget {
+            module: "example.capture".into(),
+            function: "read".into(),
+        },
+        arguments: vec![pages],
+        step_budget: 1_000_000,
+        policy: ExecutionPolicy {
+            effects: mncs_model::EffectExecutionPolicy::Realize,
+        },
+        host_grants: vec![HostGrant {
+            capability: "tree".into(),
+            locator: std::env::temp_dir().to_string_lossy().into_owned(),
+            bytes: vec![],
+        }],
+        type_arguments: vec![],
+        call_depth_budget: None,
+    };
+    let body = mncs_model::execute_with_policy(&program, &request);
+    let ssa = mncs_model::execute_ssa(&program, &request);
     assert_eq!(body.status, ExecutionStatus::Returned, "{body:?}");
     assert_eq!(body.status, ssa.status);
     assert_eq!(body.returned, ssa.returned);
