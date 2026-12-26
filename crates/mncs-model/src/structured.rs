@@ -275,6 +275,27 @@ fn compact_json_pages(value: &JsonValue) -> Result<JsonValue, StructuredFail> {
     utf8_pages(&text)
 }
 
+// Escape after serialization so existing JSON escapes remain untouched.
+fn ascii_json_pages(value: &JsonValue) -> Result<JsonValue, StructuredFail> {
+    use std::fmt::Write;
+    let json = serde_json::to_string(value)
+        .map_err(|e| StructuredFail::invalid(format!("cannot project JSON: {e}")))?;
+    let mut out = String::new();
+    for c in json.chars() {
+        if c < '\u{7f}' {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                write!(out, "\\u{unit:04x}").expect("writing to a string");
+            }
+        }
+        if out.len() > STRUCTURED_ARTIFACT_MAX_BYTES {
+            return Err(StructuredFail::invalid("ASCII JSON exceeds page capacity"));
+        }
+    }
+    utf8_pages(&out)
+}
+
 fn utf8_pages(text: &str) -> Result<JsonValue, StructuredFail> {
     split_text(text, 4096, false)
 }
@@ -439,12 +460,18 @@ fn project_at(
             let pages = compact_json_pages(&JsonValue::Object(object))?;
             fields.insert(key.to_owned(), pages);
         } else if projection_flag(rule, "json_pages")
+            || projection_flag(rule, "ascii_json_pages")
+            || projection_flag(rule, "nullable_ascii_json_pages")
             || projection_flag(rule, "nullable_json_pages")
             || projection_flag(rule, "optional_json_pages")
         {
             let item = match fields.get(key) {
                 Some(item) => item,
-                None if projection_flag(rule, "nullable_json_pages") => &JsonValue::Null,
+                None if projection_flag(rule, "nullable_json_pages")
+                    || projection_flag(rule, "nullable_ascii_json_pages") =>
+                {
+                    &JsonValue::Null
+                }
                 None if projection_flag(rule, "optional_json_pages") => {
                     fields.insert(key.to_owned(), JsonValue::Array(Vec::new()));
                     return Ok(());
@@ -455,7 +482,13 @@ fn project_at(
                     ))
                 }
             };
-            let pages = compact_json_pages(item)?;
+            let pages = if projection_flag(rule, "ascii_json_pages")
+                || projection_flag(rule, "nullable_ascii_json_pages")
+            {
+                ascii_json_pages(item)?
+            } else {
+                compact_json_pages(item)?
+            };
             fields.insert(key.to_owned(), pages);
         } else if projection_flag(rule, "scalar") {
             let scalar = scalar_projection(fields.get(key))?;
@@ -523,6 +556,8 @@ fn project_with_limit(
                 || projection_flag(&rule, "text_pages")
                 || object_pages_rule(&rule).is_some()
                 || projection_flag(&rule, "json_pages")
+                || projection_flag(&rule, "ascii_json_pages")
+                || projection_flag(&rule, "nullable_ascii_json_pages")
                 || projection_flag(&rule, "nullable_json_pages")
                 || projection_flag(&rule, "optional_json_pages")
                 || projection_flag(&rule, "scalar")
@@ -2867,6 +2902,20 @@ mod tests {
                 apply_projection(&mut serde_json::json!({"body":{}}), invalid.as_bytes()).is_err()
             );
         }
+    }
+
+    #[test]
+    fn ascii_pages_preserve_escapes_and_bound_expansion() {
+        let mut doc = serde_json::json!({"v":{"é":"😀\u{7f}\\u0000\n"}});
+        apply_projection(
+            &mut doc,
+            br#"{"v":{"ascii_json_pages":true},"absent":{"nullable_ascii_json_pages":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(doc["v"][0], r#"{"\u00e9":"\ud83d\ude00\u007f\\u0000\n"}"#);
+        assert_eq!(doc["absent"][0], "null");
+        assert!(apply_projection(&mut doc, br#"{"missing":{"ascii_json_pages":true}}"#).is_err());
+        assert!(ascii_json_pages(&JsonValue::String("😀".repeat(350000))).is_err());
     }
 
     #[test]

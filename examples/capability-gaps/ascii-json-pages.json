@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.structured/ascii-json-pages",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "53c883f6e54d74714c12a34f7dd72aacdd732d58",
+  "source_artifact": "sha256:8714fc8268d39fb99537b864474cb09c76796189bb67c3ac4019830c3da2df85",
+  "source_location": "<local-path>/mncs_test_verify.py",
+  "requested_semantics": "Produce bounded compact JSON pages escaping non-ASCII scalars for durable receipt identities.",
+  "obstruction": "runtime",
+  "active_profile": "0.19",
+  "backends": [
+    "body",
+    "ssa"
+  ],
+  "closest_supported_semantics": "json_pages emits UTF-8 literals.",
+  "reproducer": "Project an accented key and emoji into json_pages and compare with ASCII escaped evidence.",
+  "protected_properties": [
+    "Keep existing JSON page behavior",
+    "Bound escaped output"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Body and SSA agree on lowercase UTF-16 escapes",
+    "Reject expansion beyond the artifact limit"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "UTF-8 projection changes existing receipt identities"
+  ],
+  "identity": "mncs:0.2:capability-gap:9b251a08d7f8743ab37513aa523bb2673ffc2f70f9f888029d0394393686e4a9"
+}

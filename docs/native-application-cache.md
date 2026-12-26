@@ -196,6 +196,11 @@ requires an object and emits compact JSON pages without its immediate
 `id` member or immediate keys beginning with `_`. Nested keys remain intact.
 Specify either or both lists. Each item must be a nonempty string.
 
+For ASCII wire formats, `{"ascii_json_pages":true}` escapes DEL and higher
+scalars as lowercase UTF-16 escapes, including surrogate pairs. The escaped
+result is limited to 4 MiB. `{"nullable_ascii_json_pages":true}` maps a
+missing field to the pages for null. Number formatting follows json_pages.
+
 In Profile 0.19 a field policy of `{"json_pages":true}` emits compact JSON
 with sorted object keys and UTF-8 strings into up to 1024 pages of at most
 4096 bytes each. Pages end on character boundaries. Concatenate them without
