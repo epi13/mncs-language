@@ -186,6 +186,12 @@ Missing and non-string values fail. For example, the rule
 `{"rows.*.text":{"text_pages":true}}` projects the text field of each row.
 The same page and structured document limits apply.
 
+Use `{"text_chunks":1024}` to include UTF-8 byte counts with each chunk.
+The width must be an integer from 4 through 4096. For example, projecting
+`"é"` produces `{"chunks":[{"bytes":"é","length":2}],"byte_length":2}`.
+Chunks end on scalar boundaries. Empty strings yield an empty collection
+and a byte count of zero. The 1024-page limit still applies.
+
 Captured JSON for `structured_decode` and `structured_publish` can contain
 up to 131,072 values across the entire document, including unselected
 subtrees. This accommodates compiler responses with embedded VM artifacts.

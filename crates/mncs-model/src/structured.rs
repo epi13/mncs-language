@@ -153,7 +153,18 @@ fn compact_json_pages(value: &JsonValue) -> Result<JsonValue, StructuredFail> {
     utf8_pages(&text)
 }
 
-fn utf8_pages(mut rest: &str) -> Result<JsonValue, StructuredFail> {
+fn utf8_pages(text: &str) -> Result<JsonValue, StructuredFail> {
+    split_text(text, 4096, false)
+}
+
+fn chunk_width(rule: &JsonValue) -> Option<usize> {
+    let fields = rule.as_object()?;
+    let width = fields.get("text_chunks")?.as_u64()?;
+    (fields.len() == 1 && (4..=4096).contains(&width)).then_some(width as usize)
+}
+
+fn split_text(mut rest: &str, width: usize, measured: bool) -> Result<JsonValue, StructuredFail> {
+    let byte_length = rest.len();
     let mut pages = Vec::new();
     while !rest.is_empty() {
         if pages.len() == 1024 {
@@ -161,14 +172,22 @@ fn utf8_pages(mut rest: &str) -> Result<JsonValue, StructuredFail> {
                 "JSON projection exceeds page limit",
             ));
         }
-        let mut end = rest.len().min(4096);
+        let mut end = rest.len().min(width);
         while !rest.is_char_boundary(end) {
             end -= 1;
         }
-        pages.push(JsonValue::String(rest[..end].to_owned()));
+        pages.push(if measured {
+            serde_json::json!({"bytes": &rest[..end], "length": end})
+        } else {
+            JsonValue::String(rest[..end].to_owned())
+        });
         rest = &rest[end..];
     }
-    Ok(JsonValue::Array(pages))
+    if measured {
+        Ok(serde_json::json!({"chunks": pages, "byte_length": byte_length}))
+    } else {
+        Ok(JsonValue::Array(pages))
+    }
 }
 
 fn projection_flag(rule: &JsonValue, name: &str) -> bool {
@@ -207,6 +226,13 @@ fn project_at(
             if let Some(original) = fields.remove(source) {
                 fields.insert(key.to_owned(), original);
             }
+        } else if let Some(width) = chunk_width(rule) {
+            let text = fields
+                .get(key)
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| StructuredFail::invalid("text_chunks requires a present string"))?;
+            let document = split_text(text, width, true)?;
+            fields.insert(key.to_owned(), document);
         } else if projection_flag(rule, "text_pages") {
             let text = fields
                 .get(key)
@@ -262,6 +288,7 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
                 || rule.is_number()
                 || rule.is_boolean()
                 || rule.as_object().is_some_and(Map::is_empty)
+                || chunk_width(&rule).is_some()
                 || projection_flag(&rule, "text_pages")
                 || projection_flag(&rule, "json_pages")
                 || projection_flag(&rule, "nullable_json_pages")
@@ -2239,6 +2266,32 @@ mod tests {
         ] {
             assert!(apply_projection(&mut values, policy.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn measured_text_chunks_preserve_scalar_boundaries_and_byte_counts() {
+        let policy = br#"{"rows.*.value":{"text_chunks":4}}"#;
+        let mut doc = serde_json::json!({"rows":[{"value":"abc🦆é"},{"value":""}]});
+        apply_projection(&mut doc, policy).unwrap();
+        assert_eq!(
+            doc["rows"][0]["value"],
+            serde_json::json!({"byte_length":9,"chunks":[
+                {"bytes":"abc","length":3},{"bytes":"🦆","length":4},{"bytes":"é","length":2}
+            ]})
+        );
+        assert_eq!(
+            doc["rows"][1]["value"],
+            serde_json::json!({"byte_length":0,"chunks":[]})
+        );
+        for rule in ["0", "3", "4097", "true", "null", "4.5", "4,\"extra\":1"] {
+            let policy = format!(r#"{{"text":{{"text_chunks":{rule}}}}}"#);
+            let mut doc = serde_json::json!({"text":"a"});
+            assert!(apply_projection(&mut doc, policy.as_bytes()).is_err());
+        }
+        for mut doc in [serde_json::json!({}), serde_json::json!({"text":false})] {
+            assert!(apply_projection(&mut doc, br#"{"text":{"text_chunks":4}}"#).is_err());
+        }
+        assert!(split_text(&"a".repeat(4097), 4, true).is_err());
     }
 
     #[test]
