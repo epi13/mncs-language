@@ -65,3 +65,33 @@ fn generic_call_uses_typed_sibling_to_check_sequence_literals() {
         );
     }
 }
+
+#[test]
+fn functional_update_accepts_only_compatible_byte_views() {
+    for (element, capacity, admitted) in [
+        ("byte", 1024, true),
+        ("byte", 2048, true),
+        ("bool", 1024, false),
+    ] {
+        let source = format!(
+            "mncs 0.19;
+             module example.pages;
+             fn store(chunk: [{element}; up_to {capacity}]) -> (result: [[byte; up_to 2048]; 2]) {{
+                 let empty: [byte; up_to 2048] = [];
+                 let pages: [[byte; up_to 2048]; 2] = [empty; 2];
+                 return replace(pages, 0, chunk);
+             }}"
+        );
+        let result = ReferenceCompiler::default().front_end(SourceEnvelope::inline(
+            SourceArtifactKind::Program,
+            "page-update",
+            source,
+        ));
+        assert_eq!(
+            result.is_valid(),
+            admitted,
+            "{capacity}: {:?}",
+            result.diagnostics
+        );
+    }
+}

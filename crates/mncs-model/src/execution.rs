@@ -89,7 +89,9 @@ pub const STATEFUL_EXECUTION_COMPARISON_SCHEMA_VERSION: &str = "0.1";
 /// Maximum bounded reference work for one request. Large aggregate model
 /// finals may legitimately cross one million SSA instructions; the bound is
 /// still finite and is surfaced as `BudgetExhausted` when exceeded.
-pub const MAX_EXECUTION_BUDGET: u64 = 8_000_000;
+/// A bounded document fold may consume sixteen former 8M-step requests.
+/// This ceiling requires an explicit budget. Callers retain their defaults.
+pub const MAX_EXECUTION_BUDGET: u64 = 128_000_000;
 pub const MAX_STATEFUL_CALLS: u32 = 4096;
 const MAX_TRACE_ENTRIES: usize = 256;
 pub const MAX_OBSERVATION_EVENTS: usize = 4096;

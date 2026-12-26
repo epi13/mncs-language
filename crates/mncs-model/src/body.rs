@@ -2397,8 +2397,11 @@ fn validate_operation(
                     "functional update index must have u64 type",
                 ));
             }
-            if available.get(operation.operands.get(2).unwrap_or(&String::new()))
-                != Some(element_type.as_ref())
+            if !operation
+                .operands
+                .get(2)
+                .and_then(|id| available.get(id))
+                .is_some_and(|actual| actual.is_compatible_with(element_type))
             {
                 errors.push(body_diagnostic(
                     "MNB109",

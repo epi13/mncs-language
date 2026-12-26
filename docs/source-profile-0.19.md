@@ -113,3 +113,16 @@ Empty pages contribute no bytes. The operation requires the existing
 `sha256_digest` grant. Both execution engines stream the pages in order.
 
 For structured input, see the JSON page rules in [native applications](native-application-cache.md).
+
+## Bounded page folds
+
+A functional update to an exact sequence of byte views accepts an element
+with a smaller static view capacity. For example, a 1024-byte view fits a
+4096-byte page slot and retains its live length. The outer sequence must
+still have an exact bound. Element types must match.
+
+The reference model and SSA execution accept an explicit step budget from
+1 through 128,000,000. This separate runtime ceiling applies across source
+profiles. It allows a single invocation to process a 64 KiB document with
+private cursor and digest state. The caller's default budget, process
+limits and VM limits are unchanged.
