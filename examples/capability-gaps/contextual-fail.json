@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "syntax.fields/contextual-fail",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "c9992a8ce8be0149965e04ec2275be131bafaf29",
+  "source_artifact": "sha256:ec70c7c68eb8f3097fe71d0fedc746c7bad5a8458c073f0998ea154dee28ebd1",
+  "source_location": "<local-path>/tools/mncs_test_verify.py",
+  "requested_semantics": "Preserve the fail counter in typed verification summaries.",
+  "obstruction": "parser",
+  "active_profile": "0.19",
+  "backends": [
+    "body",
+    "ssa"
+  ],
+  "closest_supported_semantics": "Profile 0.19 admits record and module in unambiguous field positions.",
+  "reproducer": "mncs 0.19; module example.report; record Summary { fail: u64 } fn count(s: Summary) -> (result: u64) { return s.fail; }",
+  "protected_properties": [
+    "Keep statement and field contexts distinct",
+    "Preserve lexical keyword classification"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Read and write fail in the original report schema",
+    "Reject field in older profiles and retain fail statements"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "MNP127 rejects the fail counter at the recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:1c0a2095aab9949473b215397d0cc423d98ce2d8ff67c65bb9f98b95d8b6d082"
+}

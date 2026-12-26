@@ -5217,15 +5217,18 @@ impl<'a> Parser<'a> {
     /// step can appear, and the trailing `:`/`,`/`}` delimiter keeps the
     /// parse unambiguous. Mirrors the `capability` handling in
     /// `value_name` and the `mncs`-segment handling in `name_segment`.
-    /// Profile 0.19 also admits `record` as a field in external receipts.
+    /// Profile 0.19 also admits `record`, `module`, and `fail` as wire fields.
     fn field_name(&mut self, code: &str, message: &str) -> Option<SpannedText> {
         match self.current_kind() {
             Some(TokenKind::Identifier | TokenKind::TestKeyword) => {
                 self.identifier_like(code, message)
             }
-            Some(TokenKind::NextKeyword | TokenKind::RecordKeyword | TokenKind::ModuleKeyword)
-                if self.is_field_name() =>
-            {
+            Some(
+                TokenKind::NextKeyword
+                | TokenKind::RecordKeyword
+                | TokenKind::ModuleKeyword
+                | TokenKind::FailKeyword,
+            ) if self.is_field_name() => {
                 let index = self.significant[self.cursor];
                 self.cursor += 1;
                 let token = &self.tokens[index];
@@ -5255,7 +5258,11 @@ impl<'a> Parser<'a> {
             || (profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19)
                 && matches!(
                     self.peek_kind(offset),
-                    Some(TokenKind::RecordKeyword | TokenKind::ModuleKeyword)
+                    Some(
+                        TokenKind::RecordKeyword
+                            | TokenKind::ModuleKeyword
+                            | TokenKind::FailKeyword
+                    )
                 ))
     }
 
@@ -5910,6 +5917,31 @@ mod tests {
             "mncs.core.identity",
             "mncs.forge.identity.v1"
         ));
+    }
+
+    #[test]
+    fn fail_is_contextual_only_in_profile_019_fields() {
+        for profile in ["0.18", "0.19"] {
+            let envelope = SourceEnvelope::inline(
+                SourceArtifactKind::Program,
+                "report",
+                format!("mncs {profile}; module example.report; record Summary {{ fail: u64 }} fn count() -> (result: u64) {{ let s: Summary = Summary {{ fail: 3 }}; return s.fail; }}"),
+            );
+            let parsed = parse(&envelope);
+            assert_eq!(
+                parsed.is_valid(),
+                profile == "0.19",
+                "{:?}",
+                parsed.diagnostics
+            );
+        }
+        let statement = SourceEnvelope::inline(
+            SourceArtifactKind::Program,
+            "failure",
+            "mncs 0.19; module example.failure; fn stop(n: u64) -> (result: u64) { if n > 0 { fail isolated; } return n; }",
+        );
+        let parsed = parse(&statement);
+        assert!(parsed.is_valid(), "{:?}", parsed.diagnostics);
     }
 
     #[test]

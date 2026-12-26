@@ -314,6 +314,14 @@ mod tests {
     }
 
     #[test]
+    fn contextual_fail_fixture_round_trips() {
+        let raw = include_str!("../../../examples/capability-gaps/contextual-fail.json");
+        let gap: CapabilityGap = serde_json::from_str(raw).expect("fixture parses");
+        gap.verify_identity().expect("identity matches parser gap");
+        assert_eq!(gap.obstruction, GapObstruction::Parser);
+    }
+
+    #[test]
     fn checked_in_fixture_round_trips() {
         let raw =
             include_str!("../../../examples/capability-gaps/qualified-record-construction.json");
