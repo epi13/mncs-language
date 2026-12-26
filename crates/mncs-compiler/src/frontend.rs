@@ -2110,12 +2110,16 @@ fn merge_imported_declarations(
                 }
             }
         }
+        // A linked program stores its own types before dependencies. Keep
+        // the direct declaration when a dependency reuses the same name,
+        // just as ImportedModuleTypeLookup does for function signatures.
         for finite_type in &module.program.finite_types {
             if namespaced {
                 for route in &routes {
                     context
                         .qualified_finite_types
-                        .insert(format!("{route}.{}", finite_type.name), finite_type.clone());
+                        .entry(format!("{route}.{}", finite_type.name))
+                        .or_insert_with(|| finite_type.clone());
                 }
             }
             // A local declaration sharing a name with an import is always a
@@ -2159,7 +2163,8 @@ fn merge_imported_declarations(
                 for route in &routes {
                     context
                         .qualified_record_types
-                        .insert(format!("{route}.{}", record_type.name), record_type.clone());
+                        .entry(format!("{route}.{}", record_type.name))
+                        .or_insert_with(|| record_type.clone());
                 }
             }
             if context.record_type_names.contains(&record_type.name) && !namespaced {

@@ -1,0 +1,32 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "mncs-test/qualified-direct-types",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "6f95f971d635a7392cad4b06776dc5e2b6e3c6b4",
+  "source_artifact": "sha256:b355181c4f7458cb48a73459c0d838c0202fad7024192b99772269aecdb168a2",
+  "source_location": "<local-path>/public_json_integration.mncs",
+  "requested_semantics": "An alias-qualified record or enum resolves to the direct module declaration when a linked dependency declares the same name.",
+  "obstruction": "typing",
+  "active_profile": "0.19",
+  "backends": [
+    "mncs run-app"
+  ],
+  "closest_supported_semantics": "A unique leaf name resolves correctly.",
+  "reproducer": "Import a module declaring Output and returning it from evaluate. Give its own dependency an unrelated Output record. Binding renderer.evaluate() to renderer.Output produces MNE135 and MNE115.",
+  "protected_properties": [
+    "Nominal type identity",
+    "Alias namespace isolation"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Direct record and enum references match function signatures",
+    "Public JSON integration runs with both Output declarations"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "Qualified type overwritten by linked declaration at recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:8301ad20ea83abf76173213078b6e9e6c4431d7a398646b2a5413fecfb0dcd4f"
+}

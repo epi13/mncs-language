@@ -4091,3 +4091,40 @@ fn project(value: Second) -> (result: [b.Entry; up_to 4]) {
     elaborate(&resolver, source).expect("both local field identities resolve");
     assert!(elaborate(&resolver, &source.replace("[a.Entry;", "[b.Entry;")).is_err());
 }
+
+#[test]
+fn qualified_record_prefers_direct_declaration_over_linked_dependency() {
+    let gap: mncs_model::CapabilityGap = serde_json::from_str(include_str!(
+        "../../../examples/capability-gaps/qualified-direct-types.json"
+    ))
+    .unwrap();
+    gap.verify_identity().unwrap();
+    let resolver = MapResolver::default()
+        .with(
+            "lib.inner",
+            "mncs 0.19; module lib.inner; enum Status { OTHER } record Output { nested: bool }",
+        )
+        .with(
+            "lib.outer",
+            r#"
+mncs 0.19;
+module lib.outer;
+use lib.inner as inner;
+enum Status { READY }
+record Output { size: u64 }
+fn status() -> (result: Status) { return Status.READY; }
+fn evaluate() -> (result: Output) { return Output { size: 3 }; }
+"#,
+        );
+    let source = r#"
+mncs 0.19;
+module root;
+use lib.outer as renderer;
+fn main() -> (result: u64) {
+    let state: renderer.Status = renderer.status();
+    let actual: renderer.Output = renderer.evaluate();
+    return actual.size;
+}
+"#;
+    elaborate(&resolver, source).expect("qualified type must match the direct function result");
+}
