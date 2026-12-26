@@ -201,6 +201,18 @@ fn projection_flag(rule: &JsonValue, name: &str) -> bool {
     })
 }
 
+// Restrict defaults to the same shapes as null-coalescing rules.
+fn missing_default(rule: &JsonValue) -> Option<&JsonValue> {
+    let fields = rule.as_object()?;
+    let value = fields.get("if_missing")?;
+    (fields.len() == 1
+        && (value.is_number()
+            || value.is_boolean()
+            || value.as_object().is_some_and(Map::is_empty)
+            || value.as_array().is_some_and(Vec::is_empty)))
+    .then_some(value)
+}
+
 // Only the application supplies these paths. A star iterates existing array
 // elements. Defaults are applied top-down and never coerce present scalars.
 fn project_at(
@@ -231,6 +243,17 @@ fn project_at(
             if let Some(original) = fields.remove(source) {
                 fields.insert(key.to_owned(), original);
             }
+        } else if let Some(default) = missing_default(rule) {
+            if !fields.contains_key(key) {
+                fields.insert(key.to_owned(), default.clone());
+            }
+        } else if projection_flag(rule, "object_items") {
+            let items = fields
+                .entry(key.to_owned())
+                .or_insert_with(|| JsonValue::Array(Vec::new()))
+                .as_array_mut()
+                .ok_or_else(|| StructuredFail::invalid("object_items requires an array"))?;
+            items.retain(JsonValue::is_object);
         } else if let Some(width) = text_width(rule, "text_prefix", 1) {
             let Some(JsonValue::String(text)) = fields.get_mut(key) else {
                 return Err(StructuredFail::invalid(
@@ -327,6 +350,8 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
                 || projection_flag(&rule, "scalar")
                 || rule.as_array().is_some_and(Vec::is_empty)
                 || projection_flag(&rule, "json_document")
+                || missing_default(&rule).is_some()
+                || projection_flag(&rule, "object_items")
                 || projection_flag(&rule, "object_view")
                 || projection_flag(&rule, "object"))
         {
@@ -2342,6 +2367,66 @@ mod tests {
             serde_json::json!({"doc":format!("[{}]", "0,".repeat(8192) + "0")}),
         ] {
             assert!(apply_projection(&mut invalid, policy).is_err());
+        }
+    }
+
+    #[test]
+    fn structured_projection_gap_reproducer() {
+        let gap: crate::capability_gap::CapabilityGap = serde_json::from_str(include_str!(
+            "../../../examples/capability-gaps/structured-missing-defaults.json"
+        ))
+        .unwrap();
+        gap.verify_identity().unwrap();
+        let mut doc = serde_json::json!({"rows":[null,{},{"n":null}]});
+        apply_projection(
+            &mut doc,
+            br#"{"rows":{"object_items":true},"rows.*.n":{"if_missing":0}}"#,
+        )
+        .unwrap();
+        assert_eq!(doc, serde_json::json!({"rows":[{"n":0},{"n":null}]}));
+    }
+
+    #[test]
+    fn missing_defaults_preserve_null_and_reject_policy_payloads() {
+        let mut doc = serde_json::json!({"rows":[{},{"n":null},{"n":7}],"legacy":null});
+        apply_projection(&mut doc, br#"{"rows.*.n":{"if_missing":0},"legacy":0,"empty":{"if_missing":{}},"list":{"if_missing":[]},"flag":{"if_missing":false}}"#).unwrap();
+        assert_eq!(
+            doc,
+            serde_json::json!({"rows":[{"n":0},{"n":null},{"n":7}],"legacy":0,"empty":{},"list":[],"flag":false})
+        );
+        for rule in [
+            r#"{"n":{"if_missing":null}}"#,
+            r#"{"n":{"if_missing":"field"}}"#,
+            r#"{"n":{"if_missing":[1]}}"#,
+            r#"{"n":{"if_missing":{"x":1}}}"#,
+            r#"{"n":{"if_missing":0,"x":true}}"#,
+            r#"{"schema_version":{"if_missing":0}}"#,
+        ] {
+            assert!(apply_projection(&mut doc, rule.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn object_items_filters_before_descendants_and_requires_an_array() {
+        let mut doc = serde_json::json!({"rows":[null,{},false,[],{"n":3},1,"x",{"n":null}]});
+        apply_projection(&mut doc,br#"{"rows":{"object_items":true},"rows.*.n":{"if_missing":1},"absent":{"object_items":true}}"#).unwrap();
+        assert_eq!(
+            doc,
+            serde_json::json!({"rows":[{"n":1},{"n":3},{"n":null}],"absent":[]})
+        );
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!({}),
+            serde_json::json!(3),
+        ] {
+            let mut doc = serde_json::json!({"rows":invalid});
+            assert!(apply_projection(&mut doc, br#"{"rows":{"object_items":true}}"#).is_err());
+        }
+        for rule in [
+            r#"{"rows":{"object_items":false}}"#,
+            r#"{"rows":{"object_items":true,"x":0}}"#,
+        ] {
+            assert!(apply_projection(&mut doc, rule.as_bytes()).is_err());
         }
     }
 

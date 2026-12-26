@@ -192,6 +192,16 @@ must each fit the structured limits. The outer schema remains authoritative.
 An empty array rule `[]` supplies an empty collection for absent or null
 fields and preserves a supplied collection.
 
+Use `{"if_missing":0}` to supply a default only when a key is absent.
+An explicit null reaches the next rule or the typed decoder unchanged.
+Allowed defaults are numbers, booleans, empty arrays and empty objects.
+A bare default continues to replace both missing and null values.
+
+Use `{"object_items":true}` to keep only object rows of an array in
+source order before applying descendant rules. An absent field becomes
+an empty array. Any present non-array value, including null, fails.
+The original document must still meet the structured input limits.
+
 Use `{"object_view":true}` to distinguish absent or non-object values from
 empty and populated objects. The result has `present`, `nonempty`, and
 `value` fields. Only objects are present. The value is the original object

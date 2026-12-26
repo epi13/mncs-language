@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.structured/missing-defaults-and-object-rows",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "7067cd3ee36eae5d03d004b0dd74c2b69bfe0972",
+  "source_artifact": "sha256:9877e4b50ff8ec50ffc3742d518ff4c402823522317398f8ee1590fbe742fd3c",
+  "source_location": "<local-path>/check_input.mncs",
+  "requested_semantics": "Apply defaults to absent fields while retaining explicit nulls for type checking, and select only object rows before applying descendant rules.",
+  "obstruction": "runtime",
+  "active_profile": "0.19",
+  "backends": [
+    "mncs run-app"
+  ],
+  "closest_supported_semantics": "Bare defaults replace null. Wildcard member projection requires every row to be an object.",
+  "reproducer": "Project {\"rows\":[null,{},{\"n\":null}]} with {\"rows\":{\"object_items\":true},\"rows.*.n\":{\"if_missing\":0}}. The old runtime refuses the policy.",
+  "protected_properties": [
+    "No null-to-zero conversion for supplied counts",
+    "Stable row order",
+    "Structured input bounds apply before filtering"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Projection yields {\"rows\":[{\"n\":0},{\"n\":null}]}",
+    "A non-array rows field is refused"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "Missing projection rules at the recorded compiler revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:7df16fa7f8e1a7343d9915a5789984dc11863b505d228ae2d86afa12f1255b0a"
+}
