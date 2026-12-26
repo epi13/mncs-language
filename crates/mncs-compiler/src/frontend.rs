@@ -8306,7 +8306,17 @@ impl<'a> BodyBuilder<'a> {
         env: &mut BindingEnv,
         diagnostics: &mut Vec<SourceDiagnostic>,
     ) -> Option<ResolvedBinding> {
-        let binding = self.elaborate_expr(view, None, env, diagnostics)?;
+        // These intrinsics supply a byte-view context for literals. Keep
+        // existing bindings at their declared widths and validate below.
+        let literal_view = matches!(
+            view,
+            AstExpr::SequenceLiteral { .. } | AstExpr::SequenceRepeat { .. }
+        )
+        .then(|| BodyType::Sequence {
+            element: Box::new(BodyType::Byte),
+            bound: mncs_model::SequenceBound::UpTo(max_bound.min(self.admitted_sequence_ceiling())),
+        });
+        let binding = self.elaborate_expr(view, literal_view.as_ref(), env, diagnostics)?;
         let BodyType::Sequence { element, bound } = &binding.ty else {
             diagnostics.push(elaboration_diagnostic(
                 type_code,

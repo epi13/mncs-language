@@ -10,7 +10,7 @@ The key binds:
 
 - source content and canonical source locator;
 - recursively hashed library contents;
-- compiler identity and compiler-inventory identity;
+- compiler identity, the embedded build receipt digest and compiler-inventory identity;
 - language profile and backend identity;
 - capability/grant identity; and
 - optional exported-interface identity.
@@ -78,3 +78,34 @@ publications after obtaining exclusive access. Eviction waits for readers
 to finish loading and validating an artifact; loaded sessions retain their
 own artifact data. Existing cache records remain readable and are subject
 to the same retention limits on subsequent publication.
+
+## Structured executable entries
+
+`mncs run-structured ENTRY REQUEST RESULT` invokes a native application
+with only the entry's listed structured capabilities. Each argument is an
+artifact path relative to the caller's working directory. The descriptor
+path is relative to the entry file. Options supplied after ENTRY cannot
+add grants or change the budget. The CLI rejects duplicate paths, absolute
+paths, names containing `..`, and an incorrect argument count.
+
+An entry is JSON with an optional first interpreter line. For executable
+files on systems with GNU env, set MNCS to the compiler executable.
+The same file can be passed directly to `run-structured` on other systems.
+
+```text
+#!/usr/bin/env -S -- "${MNCS}" run-structured
+{
+  "schema_version": "mncs.structured-entry/1",
+  "descriptor": "application.json",
+  "arguments": ["REQUEST.json", "RESULT.json"],
+  "structured_grants": ["artifact"],
+  "step_budget": 1048576,
+  "request_byte_limit": 1048576
+}
+```
+
+The optional request limit further restricts the first input file.
+The runtime still enforces structured artifact bounds and schema checks.
+Grant only trusted entries and applications the ability to write outputs.
+The embedded receipt binds source inputs, target, build profile and compiler
+configuration. This separates debug and release artifacts in a shared cache.

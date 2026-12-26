@@ -136,6 +136,7 @@ fn run_cli() -> ExitCode {
         "test" => test_command(args),
         "call" => call_command(args),
         "run-app" => run_app_command(args),
+        "run-structured" => run_structured_command(args),
         "process" => process_command(args),
         "canonicalize" => one_manifest_command(args, canonicalize),
         "identity" => one_manifest_command(args, identity),
@@ -647,6 +648,98 @@ struct NativeApplicationOptions {
     interface_identity: Option<String>,
     cache_dir: Option<PathBuf>,
     cache_enabled: bool,
+}
+
+/// Executable data binds a structured-only application to positional paths.
+/// No caller argument is reinterpreted as a compiler option or capability.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StructuredEntry {
+    schema_version: String,
+    descriptor: PathBuf,
+    arguments: Vec<String>,
+    structured_grants: Vec<String>,
+    step_budget: u64,
+    request_byte_limit: Option<u64>,
+}
+
+fn run_structured_command(args: impl IntoIterator<Item = String>) -> ExitCode {
+    use std::io::Read;
+    let mut args = args.into_iter();
+    let Some(entry) = args.next() else {
+        return native_application_usage("missing structured entry");
+    };
+    let mut bytes = Vec::new();
+    if let Err(error) =
+        fs::File::open(&entry).and_then(|file| file.take(65537).read_to_end(&mut bytes))
+    {
+        eprintln!("error: cannot read structured entry {entry:?}: {error}");
+        return ExitCode::from(2);
+    }
+    let data = if bytes.starts_with(b"#!") {
+        bytes.splitn(2, |c| *c == b'\n').nth(1).unwrap_or_default()
+    } else {
+        &bytes
+    };
+    let Ok(spec) = serde_json::from_slice::<StructuredEntry>(data) else {
+        eprintln!("error: invalid structured entry {entry:?}");
+        return ExitCode::from(2);
+    };
+    if bytes.len() > 65536
+        || spec.schema_version != "mncs.structured-entry/1"
+        || spec.descriptor.is_absolute()
+        || spec.descriptor.as_os_str().is_empty()
+        || spec.arguments.is_empty()
+        || spec.arguments.len() > 256
+        || spec.structured_grants.is_empty()
+        || spec.step_budget == 0
+    {
+        eprintln!("error: unsupported structured entry {entry:?}");
+        return ExitCode::from(2);
+    }
+    let paths: Vec<_> = args.collect();
+    if paths.len() != spec.arguments.len() {
+        eprintln!("usage: {entry} {}", spec.arguments.join(" "));
+        return ExitCode::from(2);
+    }
+    let mut distinct = std::collections::BTreeSet::new();
+    for path in &paths {
+        let normalized = Path::new(path)
+            .components()
+            .filter(|part| *part != std::path::Component::CurDir)
+            .collect::<Vec<_>>();
+        if normalized.is_empty() || !distinct.insert(normalized) {
+            eprintln!("error: artifact paths must be distinct");
+            return ExitCode::from(2);
+        }
+        if path.is_empty() || path.contains("..") || Path::new(path).is_absolute() {
+            eprintln!("error: artifact paths must be relative without '..': {path}");
+            return ExitCode::from(2);
+        }
+    }
+    if let Some(limit) = spec.request_byte_limit {
+        if !fs::symlink_metadata(&paths[0]).is_ok_and(|file| file.is_file() && file.len() <= limit)
+        {
+            eprintln!("error: expected a regular request file within {limit} bytes");
+            return ExitCode::from(3);
+        }
+    }
+    let descriptor = Path::new(&entry)
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(spec.descriptor);
+    if !descriptor.is_file() {
+        eprintln!("error: application descriptor is unavailable: {descriptor:?}");
+        return ExitCode::from(3);
+    }
+    run_native_application(&NativeApplicationOptions {
+        descriptor_path: Some(descriptor),
+        application_arguments: paths,
+        structured_grants: spec.structured_grants,
+        step_budget: spec.step_budget,
+        cache_enabled: true,
+        ..NativeApplicationOptions::default()
+    })
 }
 
 /// New canonical form: `mncs run-app DESCRIPTOR [launcher options] [-- app
@@ -1756,7 +1849,18 @@ fn open_native_session(
                 .as_slice(),
         )
     );
-    let compiler_identity = compiler.identity.identity.0.clone();
+    // Compiler semantic identity alone does not distinguish debug and
+    // release producers. Bind the embedded source and build configuration
+    // before cache lookup, including when callers share an explicit root.
+    let build = include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/mncs-language-build-receipt.json"
+    ));
+    let compiler_identity = format!(
+        "{}:{}",
+        compiler.identity.identity.0,
+        mncs_model::sha256_hex(build)
+    );
     let backend_identity = format!(
         "{}:{}",
         mncs_codegen::RESEARCH_BYTECODE_BACKEND_NAME,
@@ -8202,6 +8306,7 @@ fn print_usage() {
     eprintln!("  mncs impact <program.mncs> --include-test-inventory --root <semantic-id>");
     eprintln!("  mncs test <program.mncs> [--library ROOT ...] [--filter SELECTOR ...] [--test-identity ID ... | --verification-plan FILE] [--step-budget N] [--result FILE] [--check-result FILE] [--artifacts DIR] [--format json|text]");
     eprintln!("  mncs call <program.mncs> --module MODULE --function FUNCTION --args FILE [--library ROOT ...] [--step-budget N] [--result FILE] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path]");
+    eprintln!("  mncs run-structured ENTRY ARTIFACT ...");
     eprintln!("  mncs run-app DESCRIPTOR [--library ROOT ...] [--grant-read capability=path] [--grant-time capability] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [-- APP_ARG ...]");
     eprintln!("  mncs run-app <program.mncs> --module MODULE --function FUNCTION --args FILE  (compatibility route)");
     eprintln!("  mncs process PROGRAM [--arg ARG ...] [--cwd DIR] [--env KEY=VALUE ...] [--stdin FILE] [--stdout-limit N] [--stderr-limit N] [--deadline-ms N] [--result FILE]");
