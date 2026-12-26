@@ -35,27 +35,10 @@ def read_json(path: Path):
 
 
 def compiler_binary() -> Path:
-    candidates = []
-    if value := os.environ.get("MNCS_LANGUAGE_BINARY"):
-        candidates.append(Path(value))
-    if value := os.environ.get("CARGO_TARGET_DIR"):
-        target_root = Path(value)
-        if not target_root.is_absolute():
-            target_root = ROOT / target_root
-        candidates.extend([target_root / "debug/mncs", target_root / "release/mncs"])
-    candidates.extend(
-        [
-            ROOT / "target/debug/mncs",
-            ROOT / "target/release/mncs",
-        ]
-    )
-    for candidate in candidates:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
-    raise RuntimeError(
-        "compiler-owned language inventory requires a built mncs binary; "
-        "set MNCS_LANGUAGE_BINARY or build target/debug/mncs"
-    )
+    value = os.environ.get("MNCS_LANGUAGE_BINARY")
+    if value and Path(value).is_file() and os.access(value, os.X_OK):
+        return Path(value).resolve()
+    raise RuntimeError("Set MNCS_LANGUAGE_BINARY to an inventory CLI. See mncs-compiler/docs/STAGE0-COMPATIBILITY.md.")
 
 
 def compiler_command(binary: Path, *arguments: str) -> dict[str, object]:

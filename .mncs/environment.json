@@ -9,7 +9,7 @@
     ]
   },
   "intent": {
-    "goal": "Develop and verify the MNCS language, compiler and runtime in the selected checkout.",
+    "goal": "Develop and verify language semantics, profiles, libraries and examples.",
     "repositories": [
       "mncs-language"
     ],

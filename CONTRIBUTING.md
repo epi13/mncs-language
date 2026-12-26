@@ -26,17 +26,13 @@ Implementation changes must cite the specification or RFC rule they exercise. Te
 ## Local checks
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo run -p mncs-cli -- validate examples/account-transfer.mncs.json
+python3 scripts/check_language.py
+python3 scripts/test_generate_host_bindings.py
 ```
 
-The invalid example is expected to exit unsuccessfully:
-
-```bash
-cargo run -p mncs-cli -- validate examples/invalid-undeclared-effect.mncs.json
-```
+Exercise semantic changes with [mncs-compiler](https://github.com/epi13/mncs-compiler).
+Include accepted and rejected examples and the compiler revision. To refresh
+the capability index, follow the [inventory CLI guide](https://github.com/epi13/mncs-compiler/blob/main/docs/STAGE0-COMPATIBILITY.md).
 
 ## RFC naming
 

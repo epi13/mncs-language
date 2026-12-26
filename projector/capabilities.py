@@ -21,7 +21,7 @@ loudly (history linkage mismatch) instead of silently dropping it.
 Recovery is operator-level: restore ``docs/language-capabilities.json``
 from git HEAD and re-apply deltas-first.
 
-The compiler binary (``target/debug/mncs`` or ``MNCS_LANGUAGE_BINARY``) is
+The compiler binary (``MNCS_LANGUAGE_BINARY``) is
 a renderer-environment dependency, like the toolchain itself. Its emitted
 identities are embedded in the output and linkage-checked here; a missing
 or incompatible binary fails the render with the generator's own

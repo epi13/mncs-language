@@ -11,16 +11,6 @@
       "version": "1"
     },
     {
-      "contract": "compiler-inventory",
-      "fingerprint_sources": [
-        "crates/mncs-compiler/src/inventory.rs",
-        "spec/declaration-inventory-v1.schema.json"
-      ],
-      "kind": "compiler-introspection-interface",
-      "stability": "experimental",
-      "version": "1"
-    },
-    {
       "contract": "core-standard-library",
       "fingerprint_sources": [
         "library/core/",
@@ -31,134 +21,24 @@
       "version": "1"
     },
     {
-      "contract": "compiler-runtime",
-      "fingerprint_sources": [
-        "Cargo.toml",
-        "Cargo.lock",
-        "crates/mncs-model/Cargo.toml",
-        "crates/mncs-model/src/",
-        "crates/mncs-syntax/Cargo.toml",
-        "crates/mncs-syntax/src/",
-        "crates/mncs-compiler/Cargo.toml",
-        "crates/mncs-compiler/src/",
-        "crates/mncs-codegen/Cargo.toml",
-        "crates/mncs-codegen/src/",
-        "crates/mncs-embed/Cargo.toml",
-        "crates/mncs-embed/src/",
-        "crates/mncs-cli/Cargo.toml",
-        "crates/mncs-cli/src/"
-      ],
-      "kind": "compiler-runtime",
-      "notes": "Tracks implementation sources and build manifests; executable test sources are scoped to their own repository obligations.",
-      "stability": "experimental",
-      "version": "1"
-    },
-    {
       "contract": "source-profile",
       "fingerprint_sources": [
-        "crates/mncs-syntax/src/profile.rs"
+        "spec/source-profile-registry.json"
       ],
       "kind": "language-profile",
       "stability": "experimental",
-      "version": "0.18"
-    },
-    {
-      "contract": "semantic-identity",
-      "fingerprint_sources": [
-        "crates/mncs-model/src/identity.rs"
-      ],
-      "kind": "identity-artifact",
-      "stability": "experimental",
-      "version": "1"
-    },
-    {
-      "contract": "cli-toolchain",
-      "fingerprint_sources": [
-        "crates/mncs-cli/src/main.rs"
-      ],
-      "kind": "compiler-cli",
-      "stability": "experimental",
-      "version": "1"
-    },
-    {
-      "artifact_contract": {
-        "build_receipt_schema": "mncs.language-build-receipt/1"
-      },
-      "contract": "reference-runtime",
-      "effects": [
-        "read"
-      ],
-      "fingerprint_sources": [
-        "crates/mncs-cli/build.rs",
-        "crates/mncs-cli/src/main.rs",
-        "tools/runtime_provider.py"
-      ],
-      "invocation": {
-        "fixed_argv": [
-          "inspect"
-        ],
-        "kind": "python",
-        "path": "tools/runtime_provider.py",
-        "toolchain": {
-          "path": "target/release/mncs",
-          "repository": "mncs-language"
-        },
-        "toolchain_env": "MNCS_REFERENCE_BIN"
-      },
-      "kind": "selected-reference-runtime",
-      "stability": "experimental",
-      "version": "1"
-    },
-    {
-      "artifact_contract": {
-        "build_receipt_schema": "mncs.language-build-receipt/1",
-        "runtime_schema": "mncs.language.selected-runtime/1"
-      },
-      "contract": "reference-build",
-      "effects": [
-        "write"
-      ],
-      "fingerprint_sources": [
-        "Cargo.toml",
-        "Cargo.lock",
-        "crates/mncs-cli/build.rs",
-        "crates/mncs-cli/Cargo.toml",
-        "crates/mncs-cli/src/",
-        "crates/mncs-model/",
-        "crates/mncs-syntax/",
-        "crates/mncs-compiler/",
-        "crates/mncs-codegen/",
-        "crates/mncs-embed/",
-        "crates/mncs-translation-check/",
-        "crates/mncs-conformance/",
-        "tools/runtime_provider.py"
-      ],
-      "invocation": {
-        "fixed_argv": [
-          "build"
-        ],
-        "kind": "python",
-        "path": "tools/runtime_provider.py",
-        "toolchain": {
-          "path": "target/release/mncs",
-          "repository": "mncs-language"
-        },
-        "toolchain_env": "MNCS_REFERENCE_BIN"
-      },
-      "kind": "build-provider",
-      "stability": "experimental",
-      "version": "1"
+      "version": "0.19"
     }
   ],
   "dependencies": [],
   "entry": [
-    "cargo run -p mncs-cli -- validate examples/account-transfer.mncs.json",
-    "cargo test --package mncs-cli"
+    "python3 scripts/check_language.py",
+    "python3 scripts/test_generate_host_bindings.py"
   ],
   "purpose": "MNCS Language investigates the opposite arrangement from conventional languages: contracts, effects, capabilities, assumptions, failure semantics, resource bounds, machine intent, and evidence are part of a program's meaning from the beginning -- machine-native without being machine-exclusive.",
   "repository": "mncs-language",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:8432dd4faa9fa66bd26f01f4403f381cac911641cc3ecd0e73fad31baa865ccb",
+  "source_identity": "sha256:b99c886843c8fde11cff122da037fa4ae252aa9152783abbe0f33411a7f6ff91",
   "structure": {
     "layout": "mncs.repository-layout/1",
     "surfaces": [
@@ -178,12 +58,11 @@
         "class": "canonical",
         "classification": {
           "authority": "canonical",
-          "boundary_kind": "compiler-bootstrap",
+          "boundary_kind": "none",
           "lifecycle": "active",
-          "semantic_role": "host-bootstrap"
+          "semantic_role": "canonical-semantic"
         },
-        "note": "Canonical compiler/runtime implementation with a compiler-bootstrap host boundary; not all Rust code is an external semantic boundary.",
-        "path": "crates/"
+        "path": "spec/"
       },
       {
         "class": "canonical",

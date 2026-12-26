@@ -10,53 +10,6 @@
         "added": [],
         "removed": []
       },
-      "current_content_identity": "sha256:e44dd2b94f02e4d1bd0dd1747e18bc36319926375043349f1b1807838fca3fd5",
-      "effects": {
-        "added": [],
-        "removed": []
-      },
-      "exports": {
-        "added": [
-          "mncs.std.sha256.v1::candidate_sha256_abc_standard",
-          "mncs.std.sha256.v1::finalize_standard",
-          "mncs.std.sha256.v1::standard_round_constants",
-          "mncs.std.sha256.v1::update_standard"
-        ],
-        "removed": []
-      },
-      "from_profile": "0.19",
-      "intrinsics": {
-        "added": [],
-        "changed": [],
-        "removed": []
-      },
-      "modules": {
-        "added": [],
-        "changed": [
-          "mncs.std.application.v1",
-          "mncs.std.process.v1",
-          "mncs.std.sha256.v1"
-        ],
-        "removed": []
-      },
-      "previous_content_identity": "sha256:fdac575826ecbb5cfb8f945c7e31afeb70b720f2c5efd6ad299174a3d83f0819",
-      "profiles": {
-        "added": [],
-        "changed": [],
-        "removed": []
-      },
-      "to_profile": "0.19"
-    },
-    {
-      "canonical_examples": {
-        "added": [],
-        "changed": [],
-        "removed": []
-      },
-      "capabilities": {
-        "added": [],
-        "removed": []
-      },
       "current_content_identity": "sha256:1b150ed233ee68ab3a2f62c13ecff5ca9357432a0f894fc263977b2a043e2737",
       "effects": {
         "added": [],
@@ -324,9 +277,47 @@
         "removed": []
       },
       "to_profile": "0.19"
+    },
+    {
+      "canonical_examples": {
+        "added": [],
+        "changed": [],
+        "removed": []
+      },
+      "capabilities": {
+        "added": [],
+        "removed": []
+      },
+      "current_content_identity": "sha256:d871f55bfb3f958db93f6f14bf35c0cececdc6e663395a6d15d4d5c70e065044",
+      "effects": {
+        "added": [],
+        "removed": []
+      },
+      "exports": {
+        "added": [],
+        "removed": []
+      },
+      "from_profile": "0.19",
+      "intrinsics": {
+        "added": [],
+        "changed": [],
+        "removed": []
+      },
+      "modules": {
+        "added": [],
+        "changed": [],
+        "removed": []
+      },
+      "previous_content_identity": "sha256:1b235dbf805450f749c82c220337b8613abc36324faad8e5d59edf8ec798af5e",
+      "profiles": {
+        "added": [],
+        "changed": [],
+        "removed": []
+      },
+      "to_profile": "0.19"
     }
   ],
-  "history_identity": "sha256:3c4a7167f56bb1786aba3b3302b94dffd657e8aa3b25f1f22d3e521bded0e6c9",
+  "history_identity": "sha256:60af43918545fa4750b8bacd7e3569fa65f79cf410b7863ede151cbae0465e5c",
   "retention": 8,
   "schema_version": "mncs.language-capability-deltas/1"
 }
