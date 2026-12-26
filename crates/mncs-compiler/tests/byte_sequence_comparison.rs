@@ -5,10 +5,19 @@ use mncs_model::{
 use mncs_syntax::{SourceArtifactKind, SourceEnvelope};
 
 fn comparison(profile: &str, ty: &str, op: &str) -> mncs_compiler::SourceFrontEndResult {
+    comparison_with_bounds(profile, ty, ty, op)
+}
+
+fn comparison_with_bounds(
+    profile: &str,
+    ty: &str,
+    rhs: &str,
+    op: &str,
+) -> mncs_compiler::SourceFrontEndResult {
     ReferenceCompiler::default().front_end(SourceEnvelope::inline(
         SourceArtifactKind::Program,
         "byte-sequence-comparison",
-        format!("mncs {profile};\nmodule example.views;\nfn compare(a: {ty}, b: {ty}) -> (result: bool) {{ return a {op} b; }}\n"),
+        format!("mncs {profile};\nmodule example.views;\nfn compare(a: {ty}, b: {rhs}) -> (result: bool) {{ return a {op} b; }}\n"),
     ))
 }
 
@@ -32,48 +41,53 @@ fn compare_views_by_unsigned_contents_and_logical_length() {
     let mut b = prefix.clone();
     b.push(129);
     for op in ["==", "!=", "<", ">", "<=", ">="] {
-        let front = comparison("0.19", "[byte; up_to 4096]", op);
-        assert!(front.is_valid(), "{:?}", front.diagnostics);
-        let program = front.program.unwrap();
-        for (left, right) in [
-            (&[][..], &[][..]),
-            (&[][..], &[0][..]),
-            (&[128][..], &[127][..]),
-            (&a[..], &b[..]),
-            (&b[..], &a[..]),
-            (&prefix[..], &a[..]),
-            (&a[..], &a[..]),
-        ] {
-            let request = ExecutionRequest {
-                schema_version: mncs_model::EXECUTION_REQUEST_SCHEMA_VERSION.to_owned(),
-                target: ExecutionTarget {
-                    module: "example.views".into(),
-                    function: "compare".into(),
-                },
-                arguments: vec![bytes(left), bytes(right)],
-                step_budget: 32,
-                policy: ExecutionPolicy::default(),
-                host_grants: vec![],
-                type_arguments: vec![],
-                call_depth_budget: None,
-            };
-            let expected = match op {
-                "==" => left == right,
-                "!=" => left != right,
-                "<" => left < right,
-                ">" => left > right,
-                "<=" => left <= right,
-                _ => left >= right,
-            };
-            let body = mncs_model::execute_with_policy(&program, &request);
-            let ssa = mncs_model::execute_ssa(&program, &request);
-            assert_eq!(body.status, ExecutionStatus::Returned);
-            assert_eq!(ssa.status, ExecutionStatus::Returned);
-            assert_eq!(
-                body.returned[0],
-                ExecutionValue::Boolean { value: expected }
-            );
-            assert_eq!(ssa.returned, body.returned);
+        for bound in ["[byte; up_to 4096]", "[byte; up_to 4095]"] {
+            let front = comparison_with_bounds("0.19", "[byte; up_to 4096]", bound, op);
+            assert!(front.is_valid(), "{:?}", front.diagnostics);
+            let program = front.program.unwrap();
+            for (left, right) in [
+                (&[][..], &[][..]),
+                (&[][..], &[0][..]),
+                (&[128][..], &[127][..]),
+                (&a[..], &b[..]),
+                (&b[..], &a[..]),
+                (&prefix[..], &a[..]),
+                (&a[..], &a[..]),
+            ] {
+                if right.len() == 4096 && bound == "[byte; up_to 4095]" {
+                    continue;
+                }
+                let request = ExecutionRequest {
+                    schema_version: mncs_model::EXECUTION_REQUEST_SCHEMA_VERSION.to_owned(),
+                    target: ExecutionTarget {
+                        module: "example.views".into(),
+                        function: "compare".into(),
+                    },
+                    arguments: vec![bytes(left), bytes(right)],
+                    step_budget: 32,
+                    policy: ExecutionPolicy::default(),
+                    host_grants: vec![],
+                    type_arguments: vec![],
+                    call_depth_budget: None,
+                };
+                let expected = match op {
+                    "==" => left == right,
+                    "!=" => left != right,
+                    "<" => left < right,
+                    ">" => left > right,
+                    "<=" => left <= right,
+                    _ => left >= right,
+                };
+                let body = mncs_model::execute_with_policy(&program, &request);
+                let ssa = mncs_model::execute_ssa(&program, &request);
+                assert_eq!(body.status, ExecutionStatus::Returned);
+                assert_eq!(ssa.status, ExecutionStatus::Returned);
+                assert_eq!(
+                    body.returned[0],
+                    ExecutionValue::Boolean { value: expected }
+                );
+                assert_eq!(ssa.returned, body.returned);
+            }
         }
     }
 }

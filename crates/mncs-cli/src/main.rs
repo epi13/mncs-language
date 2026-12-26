@@ -1,5 +1,6 @@
 mod digest_grants;
 mod issuance;
+mod launcher;
 mod workspace_cache;
 
 use std::{
@@ -139,6 +140,7 @@ fn run_cli() -> ExitCode {
         "call" => call_command(args),
         "run-app" => run_app_command(args),
         "run-structured" => run_structured_command(args),
+        "run-launcher" => launcher::run(env::args_os().skip(2)),
         "process" => process_command(args),
         "canonicalize" => one_manifest_command(args, canonicalize),
         "identity" => one_manifest_command(args, identity),
@@ -635,6 +637,7 @@ struct NativeApplicationDescriptor {
 
 #[derive(Debug, Default)]
 struct NativeApplicationOptions {
+    launcher: Option<launcher::Launcher>,
     descriptor_path: Option<PathBuf>,
     application_arguments: Vec<String>,
     libraries: Vec<PathBuf>,
@@ -1388,6 +1391,7 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
         &descriptor.application_identity,
         &options.application_arguments,
         &descriptor.environment_keys,
+        options.launcher.is_none(),
         &identity_hash_session,
     ) {
         Ok(context) => context,
@@ -1494,6 +1498,16 @@ fn run_native_application(options: &NativeApplicationOptions) -> ExitCode {
             return ExitCode::from(3);
         }
     };
+    // Dispatch only an explicitly invoked launcher. A regular run-app
+    // always publishes stdout as bytes, even if it names a route.
+    if let Some(launcher) = &options.launcher {
+        if exit_code == 0 {
+            if !stderr.is_empty() {
+                return native_application_usage("successful launcher returned diagnostics");
+            }
+            return launcher.dispatch(&stdout);
+        }
+    }
     let publication_started = Instant::now();
     let mut stdout_handle = io::stdout().lock();
     if let Err(error) = stdout_handle.write_all(&stdout) {
@@ -1518,6 +1532,7 @@ fn application_context_host_value(
     application_identity: &str,
     application_arguments: &[String],
     environment_keys: &[String],
+    consume_stdin: bool,
     identity_hash_session: &EmbedSession,
 ) -> Result<HostExecutionValue, String> {
     if application_arguments.len() > APPLICATION_CONTEXT_MAX_ARGV {
@@ -1569,7 +1584,7 @@ fn application_context_host_value(
     // EOF rather than feeding request bytes; keep stdin empty instead of
     // hanging non-interactive `run-app` invocations from shells or agents.
     let mut stdin = Vec::new();
-    if !io::stdin().is_terminal() {
+    if consume_stdin && !io::stdin().is_terminal() {
         io::stdin()
             .take((APPLICATION_CONTEXT_MAX_STDIN + 1) as u64)
             .read_to_end(&mut stdin)
@@ -8388,6 +8403,7 @@ fn print_usage() {
     eprintln!("  mncs test <program.mncs> [--library ROOT ...] [--filter SELECTOR ...] [--test-identity ID ... | --verification-plan FILE] [--step-budget N] [--result FILE] [--check-result FILE] [--artifacts DIR] [--format json|text]");
     eprintln!("  mncs call <program.mncs> --module MODULE --function FUNCTION --args FILE [--library ROOT ...] [--step-budget N] [--result FILE] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path]");
     eprintln!("  mncs run-structured ENTRY ARTIFACT ...");
+    eprintln!("  mncs run-launcher TRUSTED-EXECUTABLE [ARG ...]");
     eprintln!("  mncs run-app DESCRIPTOR [--library ROOT ...] [--grant-read capability=path] [--grant-time capability] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [-- APP_ARG ...]");
     eprintln!("  mncs run-app <program.mncs> --module MODULE --function FUNCTION --args FILE  (compatibility route)");
     eprintln!("  mncs process PROGRAM [--arg ARG ...] [--cwd DIR] [--env KEY=VALUE ...] [--stdin FILE] [--stdout-limit N] [--stderr-limit N] [--deadline-ms N] [--result FILE]");

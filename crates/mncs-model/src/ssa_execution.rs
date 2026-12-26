@@ -3850,7 +3850,7 @@ fn execute_instruction(
                     }
                 }
             }
-            if operation == "structured_decode" {
+            if operation == "structured_decode" || operation == "structured_decode_project" {
                 let Some(output) = instruction.outputs.first() else {
                     result.fail(
                         ExecutionStatus::InvalidRequest,
@@ -3867,7 +3867,16 @@ fn execute_instruction(
                     1024,
                     "JSON pointer",
                 );
-                match crate::structured::decode_pages(program, &output.ty, pages, pointer) {
+                let policy = (operation == "structured_decode_project").then(|| {
+                    crate::execution::structured_view_operand_ssa(
+                        &instruction.inputs,
+                        values,
+                        2,
+                        crate::structured::STRUCTURED_PROJECTION_MAX_BYTES,
+                        "projection policy",
+                    )
+                });
+                match crate::structured::decode_pages(program, &output.ty, pages, pointer, policy) {
                     Ok(value) => {
                         values.insert_ref(&output.identity, value);
                         return false;

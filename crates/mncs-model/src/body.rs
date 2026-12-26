@@ -1120,7 +1120,7 @@ pub fn host_call_effect_kind(operation: &str) -> &'static str {
     match operation {
         "clock_read" => "clock_read",
         "sha256_digest" | "sha256_pages" => "sha256_digest",
-        "structured_project" => "structured_read",
+        "structured_project" | "structured_decode_project" => "structured_read",
         "structured_encode" => "structured_write",
         "structured_digest" => "structured_digest",
         "process_run" => "process_run",
@@ -1156,7 +1156,7 @@ pub fn host_call_arity(operation: &str) -> Option<usize> {
         | "fs_entry_mtime_at" | "fs_mkdir" | "fs_delete_at" | "fs_sync_at" => Some(1),
         "fs_list_files" | "fs_create_file" | "fs_append_bytes_at" | "fs_rename_at"
         | "structured_read" | "structured_decode" => Some(2),
-        "structured_project" => Some(3),
+        "structured_project" | "structured_decode_project" => Some(3),
         "structured_encode" => Some(1),
         "structured_read_identity" => Some(3),
         "provider_call" => Some(2),
@@ -2155,10 +2155,12 @@ fn validate_operation(
         }
         BodyOperationKind::ByteSequenceCompare { predicate } => {
             let valid = match operation.operands.as_slice() {
-                [left, right] => {
-                    matches!(available.get(left), Some(BodyType::Sequence { element, .. }) if **element == BodyType::Byte)
-                        && available.get(left) == available.get(right)
-                }
+                [left, right] => match (available.get(left), available.get(right)) {
+                    (Some(a @ BodyType::Sequence { element, .. }), Some(b)) => {
+                        **element == BodyType::Byte && (a == b || body_view_widening(b, a))
+                    }
+                    _ => false,
+                },
                 _ => false,
             };
             if !valid

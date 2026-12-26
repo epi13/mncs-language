@@ -1,0 +1,35 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.application/launcher-dispatch",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "b661c226ed975a3096194209999b7f59f26a76ba",
+  "source_artifact": "sha256:ff049a27d0b1c2b6e586fd96059fd85bd85d704a0dff48cf310a0cc21fec1779",
+  "source_location": "<local-path>/bin/mncs-test",
+  "requested_semantics": "Dispatch an MNCS-selected declared executable while preserving opaque argument tails, stdin, stdout, stderr and caller status.",
+  "obstruction": "runtime",
+  "active_profile": "0.19",
+  "backends": [
+    "body",
+    "ssa"
+  ],
+  "closest_supported_semantics": "Process capture bounds output, supplies a closed environment and consumes stdin before dispatch.",
+  "reproducer": "Run a native selector with a piped 2048-byte input and an uninspected argument exceeding 1024 bytes.",
+  "protected_properties": [
+    "No shell interpolation",
+    "Only declared routes",
+    "No new authority for structured applications"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Explicit executable launch descriptor only",
+    "Ordinary run-app must never dispatch application output",
+    "Literal child arguments and untouched input"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "No process replacement boundary at the recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:589bd2c3e5141bafa02e997f6d18835cae5bccec872ec7b95cb359c35850cf1b"
+}

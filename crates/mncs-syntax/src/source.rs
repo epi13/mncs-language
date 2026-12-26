@@ -744,6 +744,12 @@ pub enum AstExpr {
         pointer: Box<AstExpr>,
         span: SourceSpan,
     },
+    StructuredDecodeProject {
+        pages: Box<AstExpr>,
+        pointer: Box<AstExpr>,
+        policy: Box<AstExpr>,
+        span: SourceSpan,
+    },
     /// Profile 0.19 structured_project for schema-owned JSON projections.
     StructuredProject {
         path: Box<AstExpr>,
@@ -1009,6 +1015,7 @@ impl AstExpr {
             | Self::ProcessRun { span, .. }
             | Self::ProcessLifecycle { span, .. }
             | Self::StructuredDecode { span, .. }
+            | Self::StructuredDecodeProject { span, .. }
             | Self::StructuredRead { span, .. }
             | Self::StructuredProject { span, .. }
             | Self::StructuredReadIdentity { span, .. }
@@ -3713,6 +3720,25 @@ impl<'a> Parser<'a> {
                 );
                 None
             }
+            ("structured_decode_project", 3)
+                if profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19) =>
+            {
+                let mut iter = arguments.into_iter();
+                Some(AstExpr::StructuredDecodeProject {
+                    pages: Box::new(iter.next()?),
+                    pointer: Box::new(iter.next()?),
+                    policy: Box::new(iter.next()?),
+                    span,
+                })
+            }
+            ("structured_decode_project", _) => {
+                self.error(
+                    "MNP218",
+                    "structured_decode_project requires profile 0.19, pages, JSON pointer and policy",
+                    vec![TokenKind::RightParen],
+                );
+                None
+            }
             ("structured_decode", 2)
                 if profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19) =>
             {
@@ -5714,6 +5740,7 @@ fn is_profile08_intrinsic(name: &str) -> bool {
             | "process_cancel"
             | "process_reap"
             | "structured_decode"
+            | "structured_decode_project"
             | "structured_read"
             | "structured_project"
             | "structured_read_identity"

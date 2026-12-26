@@ -5268,7 +5268,13 @@ fn calls_in_expr(expr: &AstExpr, calls: &mut BTreeSet<String>) {
             calls_in_expr(path, calls);
             calls_in_expr(schema, calls);
         }
-        AstExpr::StructuredProject {
+        AstExpr::StructuredDecodeProject {
+            pages: path,
+            pointer: schema,
+            policy: extension_policy,
+            ..
+        }
+        | AstExpr::StructuredProject {
             path,
             schema,
             extension_policy,
@@ -8252,6 +8258,7 @@ impl<'a> BodyBuilder<'a> {
         &mut self,
         pages: &AstExpr,
         pointer: &AstExpr,
+        policy: Option<&AstExpr>,
         span: SourceSpan,
         expected: Option<&BodyType>,
         env: &mut BindingEnv,
@@ -8284,14 +8291,31 @@ impl<'a> BodyBuilder<'a> {
             env,
             diagnostics,
         )?;
-        let id = self.new_value("structured_decode");
+        let mut operands = vec![pages_binding.id, pointer_binding.id];
+        let operation = if let Some(policy) = policy {
+            operands.push(
+                self.elaborate_structured_view(
+                    policy,
+                    "structured_decode_project policy",
+                    mncs_model::structured::STRUCTURED_PROJECTION_MAX_BYTES as u32,
+                    "MNE291",
+                    env,
+                    diagnostics,
+                )?
+                .id,
+            );
+            "structured_decode_project"
+        } else {
+            "structured_decode"
+        };
+        let id = self.new_value(operation);
         self.push_operation(BodyOperation {
             id: id.clone(),
             kind: BodyOperationKind::HostCall {
                 capability,
-                operation: "structured_decode".to_owned(),
+                operation: operation.to_owned(),
             },
-            operands: vec![pages_binding.id, pointer_binding.id],
+            operands,
             results: vec![BodyValue {
                 id: id.clone(),
                 ty: result_ty.clone(),
@@ -11052,13 +11076,33 @@ impl<'a> BodyBuilder<'a> {
                 env,
                 diagnostics,
             ),
+            AstExpr::StructuredDecodeProject {
+                pages,
+                pointer,
+                policy,
+                span,
+            } => self.elaborate_structured_decode(
+                pages,
+                pointer,
+                Some(policy),
+                *span,
+                expected,
+                env,
+                diagnostics,
+            ),
             AstExpr::StructuredDecode {
                 pages,
                 pointer,
                 span,
-            } => {
-                self.elaborate_structured_decode(pages, pointer, *span, expected, env, diagnostics)
-            }
+            } => self.elaborate_structured_decode(
+                pages,
+                pointer,
+                None,
+                *span,
+                expected,
+                env,
+                diagnostics,
+            ),
             AstExpr::StructuredRead { path, schema, span } => {
                 self.elaborate_structured_read(path, schema, *span, expected, env, diagnostics)
             }

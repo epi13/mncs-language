@@ -900,10 +900,18 @@ pub(crate) fn decode_pages(
     expected: &BodyType,
     pages: Option<&ExecutionValue>,
     pointer: Result<Vec<u8>, String>,
+    policy: Option<Result<Vec<u8>, String>>,
 ) -> Result<ExecutionValue, String> {
     let pointer = String::from_utf8(pointer?).map_err(|_| "invalid UTF-8 JSON pointer")?;
-    let json = capture_json(pages)?;
-    let value = json.pointer(&pointer).ok_or("unresolved JSON pointer")?;
+    let mut json = capture_json(pages)?;
+    let value = json
+        .pointer_mut(&pointer)
+        .ok_or("unresolved JSON pointer")?;
+    if let Some(policy) = policy {
+        apply_projection(value, &policy?)
+            .map_err(|err| format!("invalid capture policy: {err:?}"))?;
+        check_json_bounds(value, CAPTURE_MAX_NODES).map_err(|err| format!("{err:?}"))?;
+    }
     decode_typed_value(program, expected, value, 0, true, None)
         .map_err(|err| format!("invalid JSON projection: {err:?}"))
 }
@@ -2038,7 +2046,7 @@ mod tests {
         };
         let decode = |bytes: &[u8], pointer: &[u8]| {
             let pages = capture(bytes);
-            decode_pages(&program, &ty, Some(&pages), Ok(pointer.to_vec()))
+            decode_pages(&program, &ty, Some(&pages), Ok(pointer.to_vec()), None)
         };
         let doc = br#"{"a/b":[{"count":7,"name":"native","extra":true}]}"#;
         assert_eq!(decode(doc, b"/a~1b/0").unwrap(), value(identity.clone()));

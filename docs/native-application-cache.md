@@ -125,6 +125,14 @@ configuration. This separates debug and release artifacts in a shared cache.
 
 ## Typed process receipts
 
+For a captured JSON document, profile 0.19 also provides
+`structured_decode_project(pages, pointer, policy)`. It applies the same
+typed projection policy as `structured_project` at the selected JSON pointer.
+Use an empty pointer for the root. The policy is a byte view of at most
+4096 bytes. This requires `structured_read` authority. A missing pointer,
+invalid projection or trailing second document fails decoding. Split
+line-delimited responses into individual documents before projection.
+
 Profile 0.19 supports `structured_decode(pages, pointer)` for JSON in
 memory. Declare the `structured_read` effect and its structured grant.
 The decoder never resolves a file path. Check the process exit status,
@@ -311,3 +319,38 @@ each observation has an `overflow` flag. Oversized strings keep their kind
 and return empty text with the flag set. A consumer must check the flag
 before using the text. This also works for a single `value`. Without
 `text_limit` the original inspection shape is unchanged.
+
+## Executable launchers
+
+Only invoke `mncs run-launcher FILE [ARG ...]` on trusted executable files.
+A launcher has the authority of the invoking user and can replace the
+current process on Unix. Ordinary native application results never dispatch
+a launcher. The executable starts with a shebang ending in ` run-launcher`,
+followed by a JSON object within a combined 64 KiB limit.
+
+```json
+{
+  "schema_version": "mncs.launcher/1",
+  "descriptor": "../native-applications/selector.json",
+  "step_budget": 2000000,
+  "inspect_arguments": 1,
+  "routes": {
+    "suite": {"program": "@self", "prefix": ["test"], "skip": 0}
+  }
+}
+```
+
+The selector receives up to the first 256 arguments as requested, with
+invalid UTF-8 replaced for inspection. Success selects one of up to 64
+routes by exact stdout bytes. A failed selector or unknown route stops
+dispatch. The route can skip inspected arguments and prefix literals or
+paths. Remaining arguments retain their original OS representation and
+stdin passes through. A default_argument applies only to an empty tail.
+
+A nonempty program_env override takes priority over program. Use `@self`
+for this compiler, a name for PATH lookup, or a path resolved relative to
+the executable launcher. Path objects use relative, optional root_env and
+suffix, or an override_env for the entire path. default_paths fills unset
+or empty variables. prepend_paths adds existing directories ahead of
+inherited search paths. Treat the environment and executable search path
+as trusted inputs.

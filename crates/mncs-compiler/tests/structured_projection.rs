@@ -132,3 +132,82 @@ fn read() -> (result: u64)
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+fn captured(width: usize, pointer: &[u8]) -> mncs_compiler::SourceFrontEndResult {
+    let mut policy = br#"{"answer":"original","opaque":{"json_pages":true}}"#.to_vec();
+    policy.resize(width, b' ');
+    let first = br#"{"original":13,"reply":{"original":"#;
+    let last = br#"42,"opaque":null}}"#;
+    ReferenceCompiler::default().front_end(SourceEnvelope::inline(
+        SourceArtifactKind::Program,
+        "captured-projection",
+        format!(
+            "mncs 0.19;
+module example.projection;
+record Input {{ answer: u64, opaque: [[byte; up_to 4096]; up_to 2] }}
+fn read() -> (result: u64)
+    capability tree effect structured_read authorized_by tree
+{{
+    let pages: [[byte; up_to 4096]; up_to 2] = [{first:?}, {last:?}];
+    let input: Input = structured_decode_project(pages, {pointer:?}, {policy:?});
+    if input.opaque.len != 1 {{ return 0; }}
+    if input.opaque[0] != [110,117,108,108] {{ return 0; }}
+    return input.answer;
+}}"
+        ),
+    ))
+}
+
+#[test]
+fn captured_projection_at_pointer_agrees_across_executors() {
+    let front = captured(4096, b"/reply");
+    assert!(front.is_valid(), "{:?}", front.diagnostics);
+    let program = front.program.unwrap();
+    assert!(!captured(4097, b"/reply").is_valid());
+    let root = std::env::temp_dir().join(format!("mncs-captured-limit-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("in"), br#"{"schema_version":"v1"}"#).unwrap();
+    let request = ExecutionRequest {
+        schema_version: mncs_model::EXECUTION_REQUEST_SCHEMA_VERSION.to_owned(),
+        target: ExecutionTarget {
+            module: "example.projection".into(),
+            function: "read".into(),
+        },
+        arguments: vec![],
+        step_budget: 100_000,
+        policy: ExecutionPolicy {
+            effects: mncs_model::EffectExecutionPolicy::Realize,
+        },
+        host_grants: vec![HostGrant {
+            capability: "tree".into(),
+            locator: root.to_string_lossy().into_owned(),
+            bytes: vec![],
+        }],
+        type_arguments: vec![],
+        call_depth_budget: None,
+    };
+    let body = mncs_model::execute_with_policy(&program, &request);
+    let ssa = mncs_model::execute_ssa(&program, &request);
+    let bad = captured(4096, b"/missing").program.unwrap();
+    let refused = mncs_model::execute_with_policy(&bad, &request);
+    assert_ne!(refused.status, ExecutionStatus::Returned);
+    assert_eq!(
+        refused.status,
+        mncs_model::execute_ssa(&bad, &request).status
+    );
+    for receipt in [
+        include_str!("../../../examples/capability-gaps/launcher-dispatch.json"),
+        include_str!("../../../examples/capability-gaps/captured-projection.json"),
+        include_str!("../../../examples/capability-gaps/byte-view-comparison.json"),
+    ] {
+        let gap: mncs_model::CapabilityGap = serde_json::from_str(receipt).unwrap();
+        gap.verify_identity().unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(body.status, ExecutionStatus::Returned, "{body:?}");
+    assert_eq!(body.status, ssa.status);
+    assert_eq!(body.returned, ssa.returned);
+    assert!(matches!(
+        body.returned[0],
+        ExecutionValue::Integer { value: 42, .. }
+    ));
+}
