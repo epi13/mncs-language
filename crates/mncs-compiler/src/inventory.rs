@@ -408,6 +408,13 @@ fn compiler_operations() -> Vec<CompilerOperation> {
         ),
         ("ed25519_verify", 3, "ed25519_verify", "crypto_grant", "0.8"),
         (
+            "fs_list_files",
+            2,
+            "fs_list",
+            "filesystem_root_grant",
+            "0.19",
+        ),
+        (
             "fs_list_count",
             0,
             "fs_list",

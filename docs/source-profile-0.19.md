@@ -63,3 +63,21 @@ operation. Its physical cost scales with sequence length. This is ordinary
 data comparison and has no constant-time guarantee. The scalar and WebAssembly
 lowerers reject the operation until they can represent sequence comparison.
 Earlier profiles retain their existing scalar comparison rules.
+
+## Filtered filesystem listings
+
+The reference and SSA executors implement `fs_list_files(depth, suffix)`
+under one declared `fs_list` effect and an explicit filesystem root grant.
+The depth is a u64 from 1 through 4096. Direct children are at depth 1.
+The suffix is a byte view of at most 64 bytes without NUL or slash. An
+empty suffix matches every regular file. The operation skips symlinks and
+returns relative names in unsigned byte order, separated internally by
+slashes. It preserves full names, including paths longer than the indexed
+snapshot API's 64-byte limit.
+
+The result has type `[[byte; up_to 4096]; up_to 4096]`. Traversal can
+visit at most 1,048,576 entries, including unrelated files. The returned
+names may occupy at most 1 MiB in total. Exceeding a bound or encountering
+a traversal error rejects the request without returning a partial listing.
+A listing confers no permission to read file contents. It records the
+ordered names' digest and gives no atomicity guarantee for a changing tree.

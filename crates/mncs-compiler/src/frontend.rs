@@ -5339,7 +5339,12 @@ fn calls_in_expr(expr: &AstExpr, calls: &mut BTreeSet<String>) {
             calls_in_expr(offset, calls);
             calls_in_expr(bytes, calls);
         }
-        AstExpr::FsAppendBytesAt { entry, bytes, .. } => {
+        AstExpr::FsListFiles {
+            depth: entry,
+            suffix: bytes,
+            ..
+        }
+        | AstExpr::FsAppendBytesAt { entry, bytes, .. } => {
             calls_in_expr(entry, calls);
             calls_in_expr(bytes, calls);
         }
@@ -10892,6 +10897,51 @@ impl<'a> BodyBuilder<'a> {
                 env,
                 diagnostics,
             ),
+            AstExpr::FsListFiles {
+                depth,
+                suffix,
+                span,
+            } => {
+                let capability =
+                    self.check_host_authority("fs_list", "MNE257", "MNE258", *span, diagnostics)?;
+                let depth = self.elaborate_fs_index("fs_list_files", depth, env, diagnostics)?;
+                let suffix =
+                    self.elaborate_fs_name_view("fs_list_files", suffix, env, diagnostics)?;
+                let ty = BodyType::Sequence {
+                    element: Box::new(BodyType::Sequence {
+                        element: Box::new(BodyType::Byte),
+                        bound: mncs_model::SequenceBound::UpTo(4096),
+                    }),
+                    bound: mncs_model::SequenceBound::UpTo(4096),
+                };
+                if expected.is_some_and(|want| want != &ty) {
+                    diagnostics.push(elaboration_diagnostic(
+                        "MNE261",
+                        format!("fs_list_files produces {}", ty.semantic_name()),
+                        *span,
+                    ));
+                    return None;
+                }
+                let id = self.new_value("fsfiles");
+                self.push_operation(BodyOperation {
+                    id: id.clone(),
+                    kind: BodyOperationKind::HostCall {
+                        capability,
+                        operation: "fs_list_files".to_owned(),
+                    },
+                    operands: vec![depth.id, suffix.id],
+                    results: vec![BodyValue {
+                        id: id.clone(),
+                        ty: ty.clone(),
+                    }],
+                    contracts: Vec::new(),
+                    assumptions: Vec::new(),
+                    machine_intent: None,
+                    lowering: None,
+                    portability: None,
+                });
+                Some(ResolvedBinding::plain(id, ty))
+            }
             AstExpr::FsAppendBytesAt { entry, bytes, span } => {
                 self.elaborate_fs_append_bytes_at((entry, bytes), *span, expected, env, diagnostics)
             }

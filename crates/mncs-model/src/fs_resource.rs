@@ -200,6 +200,135 @@ pub fn fs_snapshot(root: &Path) -> Result<FsSnapshot, String> {
     })
 }
 
+/// Read-only listing for tools that need full relative names. The result
+/// bound applies to matches, independently of the legacy indexed snapshot.
+fn list_files(
+    grant: &HostGrant,
+    depth: u64,
+    suffix: &[u8],
+) -> Result<(ExecutionValue, FsEffect), FsFail> {
+    const MAX_MATCHES: usize = 4096;
+    const MAX_PATH: usize = 4096;
+    const MAX_BYTES: usize = 1 << 20;
+    const MAX_VISITS: usize = 1 << 20;
+    let invalid = FsFail::InvalidRequest;
+    if depth == 0
+        || depth > 4096
+        || suffix.len() > FS_NAME_MAX_BYTES
+        || suffix.contains(&0)
+        || suffix.contains(&b'/')
+    {
+        return Err(invalid(
+            "fs_list_files requires depth 1..4096 and a filename suffix of at most 64 bytes".into(),
+        ));
+    }
+    let io = |err: std::io::Error| invalid(format!("fs_list_files traversal failed: {err}"));
+    let root = std::fs::canonicalize(&grant.locator).map_err(io)?;
+    let mut pending = vec![(root.clone(), Vec::<u8>::new(), depth)];
+    let mut paths = Vec::new();
+    let mut total = 0;
+    let mut visits = 0;
+    while let Some((dir, prefix, remaining)) = pending.pop() {
+        if !std::fs::symlink_metadata(&dir).map_err(io)?.is_dir()
+            || std::fs::canonicalize(&dir).map_err(io)? != dir
+        {
+            return Err(invalid(
+                "fs_list_files directory changed during traversal".into(),
+            ));
+        }
+        for item in std::fs::read_dir(dir).map_err(io)? {
+            visits += 1;
+            if visits > MAX_VISITS {
+                return Err(invalid("fs_list_files exceeds traversal bound".into()));
+            }
+            let child = item.map_err(io)?;
+            let kind = child.file_type().map_err(io)?;
+            let name = child.file_name();
+            let descend = kind.is_dir() && remaining > 1;
+            if !descend && !(kind.is_file() && os_bytes(&name).ends_with(suffix)) {
+                continue;
+            }
+            let mut rel = prefix.clone();
+            push_component(&mut rel, &name);
+            if rel.len() > MAX_PATH {
+                return Err(invalid("fs_list_files path exceeds 4096 bytes".into()));
+            }
+            if descend {
+                pending.push((child.path(), rel, remaining - 1));
+            } else {
+                total += rel.len();
+                if paths.len() == MAX_MATCHES || total > MAX_BYTES {
+                    return Err(invalid("fs_list_files exceeds result bound".into()));
+                }
+                paths.push(rel);
+            }
+        }
+    }
+    paths.sort_unstable();
+    let mut material = Vec::with_capacity(total + paths.len());
+    for path in &paths {
+        material.extend_from_slice(path);
+        material.push(0);
+    }
+    let effect = FsEffect {
+        kind: "fs_list".into(),
+        target: "dir_list".into(),
+        provenance: format!(
+            "grant:{} depth:{depth} suffix:{} files:{} snapshot:{}",
+            grant.locator,
+            sha256_hex(suffix),
+            paths.len(),
+            sha256_hex(&material)
+        ),
+    };
+    let values = paths
+        .into_iter()
+        .map(|path| ExecutionValue::Sequence {
+            values: path
+                .into_iter()
+                .map(|b| ExecutionValue::Byte {
+                    value: i128::from(b),
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        })
+        .collect::<Vec<_>>();
+    Ok((
+        ExecutionValue::Sequence {
+            values: values.into(),
+        },
+        effect,
+    ))
+}
+
+/// Both interpreters use the same operand and authority checks.
+pub(crate) fn fs_read_by<K, M: ExecutionValueLookup<K>>(
+    operation: &str,
+    grant: &HostGrant,
+    operands: &[K],
+    values: &M,
+) -> Result<(ExecutionValue, FsEffect), FsFail> {
+    let scalar = |pos| {
+        host_u64_by(operands, values, pos).ok_or_else(|| {
+            FsFail::InvalidRequest(format!(
+                "{operation} requires u64 index/offset/length operands, not a non-u64 value"
+            ))
+        })
+    };
+    if operation == "fs_list_files" {
+        let suffix = operands
+            .get(1)
+            .and_then(|key| values.execution_value(key))
+            .and_then(crate::execution::host_view_bytes)
+            .ok_or_else(|| FsFail::InvalidRequest("fs_list_files requires a byte suffix".into()))?;
+        return list_files(grant, scalar(0)?, &suffix);
+    }
+    let args = (0..crate::host_call_arity(operation).unwrap_or(0))
+        .map(scalar)
+        .collect::<Result<Vec<_>, _>>()?;
+    fs_realize(operation, grant, &args)
+}
+
 /// Realized effect record for one filesystem call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FsEffect {
@@ -1231,6 +1360,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("create test root");
         root
+    }
+
+    #[test]
+    fn file_list_filters_before_bounding_and_never_follows_links() {
+        let root = test_root("file-list");
+        let grant = grant_for(&root);
+        let long = "a".repeat(80);
+        let nested = root.join(&long);
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("c.toml"), []).unwrap();
+        std::fs::write(root.join("z.toml"), []).unwrap();
+        for i in 0..1025 {
+            std::fs::write(root.join(format!("ignored-{i}")), []).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&nested, root.join("link")).unwrap();
+            std::os::unix::fs::symlink(root.join("z.toml"), root.join("link.toml")).unwrap();
+        }
+        let names = |depth| {
+            let (ExecutionValue::Sequence { values }, _) =
+                list_files(&grant, depth, b".toml").unwrap()
+            else {
+                panic!("expected file sequence")
+            };
+            values
+                .iter()
+                .map(|v| {
+                    let ExecutionValue::Sequence { values } = v else {
+                        panic!("expected path bytes")
+                    };
+                    values
+                        .iter()
+                        .map(|b| match b {
+                            ExecutionValue::Byte { value } => *value as u8,
+                            _ => panic!("expected byte"),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(1), [b"z.toml".to_vec()]);
+        assert_eq!(
+            names(2),
+            [format!("{long}/c.toml").into_bytes(), b"z.toml".to_vec()]
+        );
+        assert!(list_files(&grant, 0, b"").is_err());
+        assert!(list_files(&grant, 2, b"/").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn file_list_refuses_partial_output() {
+        let root = test_root("file-limit");
+        let grant = grant_for(&root);
+        for i in 0..4096 {
+            std::fs::write(root.join(i.to_string()), []).unwrap();
+        }
+        assert!(list_files(&grant, 1, b"").is_ok());
+        std::fs::write(root.join("one-more"), []).unwrap();
+        assert!(matches!(
+            list_files(&grant, 1, b""),
+            Err(FsFail::InvalidRequest(_))
+        ));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn grant_for(root: &std::path::Path) -> HostGrant {

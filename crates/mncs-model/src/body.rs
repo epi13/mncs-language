@@ -1131,8 +1131,8 @@ pub fn host_call_effect_kind(operation: &str) -> &'static str {
         "structured_write" => "structured_write",
         "ed25519_verify" => "ed25519_verify",
         "blob_append" => "host_write",
-        "fs_list_count" | "fs_entry_name_at" | "fs_entry_kind_at" | "fs_entry_size_at"
-        | "fs_entry_mtime_at" | "fs_generation" => "fs_list",
+        "fs_list_files" | "fs_list_count" | "fs_entry_name_at" | "fs_entry_kind_at"
+        | "fs_entry_size_at" | "fs_entry_mtime_at" | "fs_generation" => "fs_list",
         "fs_read_bytes_at" => "fs_read",
         "fs_create_file" | "fs_write_bytes_at" | "fs_append_bytes_at" | "fs_mkdir"
         | "fs_delete_at" | "fs_rename_at" | "fs_sync_at" => "fs_write",
@@ -1154,8 +1154,8 @@ pub fn host_call_arity(operation: &str) -> Option<usize> {
         | "process_observe" | "process_cancel" | "process_reap" | "blob_append"
         | "fs_entry_name_at" | "fs_entry_kind_at" | "fs_entry_size_at" | "fs_entry_mtime_at"
         | "fs_mkdir" | "fs_delete_at" | "fs_sync_at" => Some(1),
-        "fs_create_file" | "fs_append_bytes_at" | "fs_rename_at" | "structured_read"
-        | "structured_decode" => Some(2),
+        "fs_list_files" | "fs_create_file" | "fs_append_bytes_at" | "fs_rename_at"
+        | "structured_read" | "structured_decode" => Some(2),
         "structured_project" => Some(3),
         "structured_encode" => Some(1),
         "structured_read_identity" => Some(3),

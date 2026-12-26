@@ -902,6 +902,12 @@ pub enum AstExpr {
         bytes: Box<AstExpr>,
         span: SourceSpan,
     },
+    /// List regular files by depth and byte suffix under an fs_list grant.
+    FsListFiles {
+        depth: Box<AstExpr>,
+        suffix: Box<AstExpr>,
+        span: SourceSpan,
+    },
     /// Granted-filesystem append `fs_append_bytes_at(entry, bytes)`
     /// (Profile 0.16). Appends the view's bytes (at most 64) to the file
     /// entry at `entry`; returns the appended count. Same `fs_write`
@@ -1011,6 +1017,7 @@ impl AstExpr {
             | Self::FsReadBytesAt { span, .. }
             | Self::FsCreateFile { span, .. }
             | Self::FsWriteBytesAt { span, .. }
+            | Self::FsListFiles { span, .. }
             | Self::FsAppendBytesAt { span, .. }
             | Self::FsMkdir { span, .. }
             | Self::FsDeleteAt { span, .. }
@@ -4061,6 +4068,24 @@ impl<'a> Parser<'a> {
                 );
                 None
             }
+            ("fs_list_files", 2)
+                if profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_19) =>
+            {
+                let mut iter = arguments.into_iter();
+                Some(AstExpr::FsListFiles {
+                    depth: Box::new(iter.next()?),
+                    suffix: Box::new(iter.next()?),
+                    span,
+                })
+            }
+            ("fs_list_files", _) => {
+                self.error(
+                    "MNP205",
+                    "fs_list_files requires profile 0.19, a maximum depth and a byte suffix",
+                    vec![TokenKind::RightParen],
+                );
+                None
+            }
             ("fs_append_bytes_at", 2) => {
                 if !profile_at_least(&self.profile, SOURCE_PROFILE_VERSION_0_16) {
                     self.error(
@@ -5623,6 +5648,7 @@ fn is_profile08_intrinsic(name: &str) -> bool {
             | "fs_read_bytes_at"
             | "fs_create_file"
             | "fs_write_bytes_at"
+            | "fs_list_files"
             | "fs_append_bytes_at"
             | "fs_mkdir"
             | "fs_delete_at"

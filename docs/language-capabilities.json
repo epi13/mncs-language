@@ -114,6 +114,13 @@
         "name": "blob_read"
       },
       {
+        "arity": 0,
+        "capability_kind": "declared_effect_capability",
+        "effect": "host_read",
+        "introduced_profile": "0.19",
+        "name": "blob_read_page"
+      },
+      {
         "arity": 1,
         "capability_kind": "write_grant",
         "effect": "host_write",
@@ -154,6 +161,20 @@
         "effect": "structured_digest",
         "introduced_profile": "0.16",
         "name": "structured_digest"
+      },
+      {
+        "arity": 3,
+        "capability_kind": "structured_artifact_grant",
+        "effect": "structured_read",
+        "introduced_profile": "0.19",
+        "name": "structured_project"
+      },
+      {
+        "arity": 1,
+        "capability_kind": "structured_artifact_grant",
+        "effect": "structured_write",
+        "introduced_profile": "0.19",
+        "name": "structured_encode"
       },
       {
         "arity": 1,
@@ -198,6 +219,13 @@
         "name": "structured_read"
       },
       {
+        "arity": 2,
+        "capability_kind": "structured_artifact_grant",
+        "effect": "structured_read",
+        "introduced_profile": "0.19",
+        "name": "structured_decode"
+      },
+      {
         "arity": 3,
         "capability_kind": "structured_artifact_grant",
         "effect": "structured_read",
@@ -224,6 +252,13 @@
         "effect": "ed25519_verify",
         "introduced_profile": "0.8",
         "name": "ed25519_verify"
+      },
+      {
+        "arity": 2,
+        "capability_kind": "filesystem_root_grant",
+        "effect": "fs_list",
+        "introduced_profile": "0.19",
+        "name": "fs_list_files"
       },
       {
         "arity": 0,
@@ -726,7 +761,7 @@
         "name": "vector"
       }
     ],
-    "inventory_identity": "sha256:fef48bfba2b784166f578f70125e8c0b3ca8fc654e4f1733f0e53b4103932f04",
+    "inventory_identity": "sha256:5f068168be5a3314a2db9d2fd74a3314a245fabae0b3f6c38c2e9cd12c9379df",
     "profiles": [
       {
         "features": [
@@ -1071,7 +1106,7 @@
       }
     ],
     "schema_version": "mncs.language-inventory/1",
-    "source_identity": "sha256:0f8e7885e50f6adc27181efff5555aa732cf7cca52c647ba7993879eda8d4f49",
+    "source_identity": "sha256:52e641effda60a2ca55fff452829206eea4243d281b80e824a1ba83aea30dc9e",
     "syntax_features": [
       "acyclic_calls",
       "atomic_artifact_publication",
@@ -1199,8 +1234,8 @@
       }
     ]
   },
-  "compiler_inventory_identity": "sha256:fef48bfba2b784166f578f70125e8c0b3ca8fc654e4f1733f0e53b4103932f04",
-  "content_identity": "sha256:be7d9d665b8a7dd70c317a6885e0b5365e37c60cd9bc03448f5cb4d155272cf1",
+  "compiler_inventory_identity": "sha256:5f068168be5a3314a2db9d2fd74a3314a245fabae0b3f6c38c2e9cd12c9379df",
+  "content_identity": "sha256:21ab142c50872f29f2bdac3bb857763b56fc28971a9516935ba255d5b275c4d2",
   "current_profile": "0.19",
   "examples": [
     {
@@ -10245,10 +10280,10 @@
   },
   "provenance": [
     {
-      "inventory_identity": "sha256:fef48bfba2b784166f578f70125e8c0b3ca8fc654e4f1733f0e53b4103932f04",
+      "inventory_identity": "sha256:5f068168be5a3314a2db9d2fd74a3314a245fabae0b3f6c38c2e9cd12c9379df",
       "kind": "compiler_language_inventory",
       "path": "compiler:language-inventory",
-      "source_identity": "sha256:0f8e7885e50f6adc27181efff5555aa732cf7cca52c647ba7993879eda8d4f49"
+      "source_identity": "sha256:52e641effda60a2ca55fff452829206eea4243d281b80e824a1ba83aea30dc9e"
     },
     {
       "kind": "canonical_example",

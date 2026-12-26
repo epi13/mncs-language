@@ -3576,7 +3576,8 @@ fn execute_instruction(
             }
             if matches!(
                 operation.as_str(),
-                "fs_list_count"
+                "fs_list_files"
+                    | "fs_list_count"
                     | "fs_entry_name_at"
                     | "fs_entry_kind_at"
                     | "fs_entry_size_at"
@@ -3584,28 +3585,8 @@ fn execute_instruction(
                     | "fs_generation"
                     | "fs_read_bytes_at"
             ) {
-                // Granted-filesystem intrinsics (index PRESS-003), mirroring
-                // the body reference executor arm-for-arm: same grant
-                // matching, same u64-operand rule, same realization, so the
-                // layered `check-backend-execution` comparison agrees.
-                let arity = crate::host_call_arity(operation).unwrap_or(0);
-                let mut fs_args = Vec::with_capacity(arity);
-                for position in 0..arity {
-                    let Some(arg) =
-                        crate::fs_resource::host_u64_by(&instruction.inputs, values, position)
-                    else {
-                        result.fail(
-                            ExecutionStatus::InvalidRequest,
-                            instruction_identity(instruction),
-                            format!(
-                                "{operation} requires u64 index/offset/length operands, not a non-u64 value"
-                            ),
-                        );
-                        return true;
-                    };
-                    fs_args.push(arg);
-                }
-                match crate::fs_resource::fs_realize(operation, grant, &fs_args) {
+                match crate::fs_resource::fs_read_by(operation, grant, &instruction.inputs, values)
+                {
                     Ok((value, effect)) => {
                         // Success stores the value and records the effect,
                         // then returns `false` (continue with the next
