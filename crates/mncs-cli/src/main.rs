@@ -1,5 +1,6 @@
 mod digest_grants;
 mod issuance;
+mod workspace_cache;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -649,6 +650,7 @@ struct NativeApplicationOptions {
     step_budget: u64,
     interface_identity: Option<String>,
     cache_dir: Option<PathBuf>,
+    workspace_cache: Option<PathBuf>,
     cache_enabled: bool,
 }
 
@@ -798,6 +800,15 @@ where
             })
         };
         match argument.as_str() {
+            "--workspace-cache" => match next(&mut index, "--workspace-cache") {
+                Ok(value) if !value.is_empty() => {
+                    options.workspace_cache = Some(PathBuf::from(value))
+                }
+                Ok(_) => {
+                    return native_application_usage("--workspace-cache requires a checkout root")
+                }
+                Err(code) => return code,
+            },
             "--cache-dir" => match next(&mut index, "--cache-dir") {
                 Ok(value) if !value.is_empty() => options.cache_dir = Some(PathBuf::from(value)),
                 Ok(_) => return native_application_usage("--cache-dir requires a non-empty path"),
@@ -954,7 +965,7 @@ where
 fn native_application_usage(message: &str) -> ExitCode {
     eprintln!("error: {message}");
     eprintln!(
-        "usage: mncs run-app DESCRIPTOR [--cache-dir PATH|--no-cache] [--library ROOT ...] [--grant-read capability=path] [--grant-read-page capability=path] [--grant-sha256 capability=path|-] [--grant-time capability] [--admit-provider DESCRIPTOR --grant-provider capability=locator ...] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [--interface-identity ID] [-- APP_ARG ...]"
+        "usage: mncs run-app DESCRIPTOR [--cache-dir PATH|--workspace-cache ROOT|--no-cache] [--library ROOT ...] [--grant-read capability=path] [--grant-read-page capability=path] [--grant-sha256 capability=path|-] [--grant-time capability] [--admit-provider DESCRIPTOR --grant-provider capability=locator ...] [--grant-process capability=executable] [--grant-structured capability] [--grant-fs capability=root-path] [--step-budget N] [--interface-identity ID] [-- APP_ARG ...]"
     );
     ExitCode::from(2)
 }
@@ -2017,12 +2028,20 @@ fn native_application_cache(
     if !options.cache_enabled {
         return None;
     }
-    let root = options
+    if let Some(root) = options
         .cache_dir
         .clone()
         .or_else(|| env::var_os("MNCS_NATIVE_APPLICATION_CACHE_DIR").map(PathBuf::from))
-        .unwrap_or_else(|| descriptor_dir.join(".mncs/cache/native-applications"));
-    Some(CompiledArtifactCache::new(root))
+    {
+        return Some(CompiledArtifactCache::new(root));
+    }
+    if let Some(checkout) = &options.workspace_cache {
+        let executable = env::current_exe().ok()?.canonicalize().ok()?;
+        return Some(workspace_cache::select(checkout, &executable));
+    }
+    Some(CompiledArtifactCache::new(
+        descriptor_dir.join(".mncs/cache/native-applications"),
+    ))
 }
 
 fn native_call_cache(

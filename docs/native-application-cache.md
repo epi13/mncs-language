@@ -21,6 +21,19 @@ present corrupt, stale, or artifact-identity-mismatched slot fails closed.
 descriptors from temporary working directories can share a stable cache with
 `--cache-dir PATH` or `MNCS_NATIVE_APPLICATION_CACHE_DIR=PATH`.
 
+For repeated calls from a trusted checkout, pass `--workspace-cache ROOT`
+to `mncs run-app`. Supply the checkout root even if the descriptor is
+temporary. The compiler asks Git for the common directory and uses
+`mncs-native-application-cache` there. Linked worktrees share a bounded
+storage pool. The first 16 hexadecimal digits of the canonical executable
+path’s SHA-256 select a toolchain namespace. Exports and checkouts without
+writable shared storage use `ROOT/.mncs/cache/toolchains`. The compiler
+only runs Git for this opt-in mode when ROOT has a Git marker.
+
+`--no-cache` always disables caching. Otherwise `--cache-dir` takes priority,
+followed by `MNCS_NATIVE_APPLICATION_CACHE_DIR`, then `--workspace-cache`.
+With none selected, the descriptor-local default is unchanged.
+
 Applications can request host effects only through explicit launcher grants.
 `--grant-read capability=path` copies one file into the call as a bounded
 snapshot and retains the existing 64-byte limit. For Profile 0.19, use

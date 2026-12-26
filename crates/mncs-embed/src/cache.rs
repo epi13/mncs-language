@@ -170,6 +170,15 @@ impl CompiledArtifactCache {
         cache
     }
 
+    /// Isolate toolchain identities while sharing one bounded storage pool.
+    pub fn for_toolchain(storage: &Path, executable: &Path) -> Self {
+        let scope = sha256_hex(executable.as_os_str().as_encoded_bytes());
+        let mut cache =
+            Self::with_limits(storage.join(&scope[..16]), CacheLimits::from_environment());
+        cache.storage_root = storage.to_owned();
+        cache
+    }
+
     pub fn with_limits(root: impl Into<PathBuf>, limits: CacheLimits) -> Self {
         let root = root.into();
         Self {
