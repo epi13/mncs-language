@@ -255,6 +255,8 @@ test selected_identity() -> (result: TestResult) {
         .arg(&library)
         .arg("--test-identity")
         .arg(&identity)
+        .arg("--artifacts")
+        .arg(root.join("artifacts"))
         .arg("--result")
         .arg(&result_path)
         .output()
@@ -294,6 +296,30 @@ test selected_identity() -> (result: TestResult) {
         .as_str()
         .unwrap()
         .starts_with("sha256:"));
+
+    let table = &result["execution"]["compiler_callable_bindings"];
+    assert_eq!(table["schema_version"], "mncs.test-callable-bindings/1");
+    assert_eq!(table["artifact_identity"], invocation["artifact_identity"]);
+    let entries = table["callable_bindings"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    for field in [
+        "test_case_identity",
+        "declaration_identity",
+        "callable_identity",
+        "signature_identity",
+    ] {
+        assert_eq!(entries[0][field], invocation[field]);
+    }
+    let persisted: serde_json::Value = serde_json::from_slice(
+        &fs::read(root.join("artifacts/native-test-result.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(persisted["execution"]["compiler_callable_bindings"], *table);
+    let gap: mncs_model::CapabilityGap = serde_json::from_str(include_str!(
+        "../../../examples/capability-gaps/test-callable-bindings.json"
+    ))
+    .unwrap();
+    gap.verify_identity().unwrap();
 
     fs::remove_dir_all(root).expect("identity test fixtures should be removable");
 }

@@ -3224,6 +3224,20 @@ fn run_native_tests(source_path: &str, options: &NativeTestOptions) -> ExitCode 
             "step_budget": options.step_budget
         }
     });
+    if options.artifacts_path.is_some() {
+        // Use the admitted backend table, independently of the selected
+        // invocation receipts. Omit ordinary helpers from the test contract.
+        let bindings: Vec<_> = session
+            .callable_bindings()
+            .iter()
+            .filter(|binding| binding.test_case_identity.is_some())
+            .collect();
+        result["execution"]["compiler_callable_bindings"] = serde_json::json!({
+            "schema_version": "mncs.test-callable-bindings/1",
+            "artifact_identity": session.artifact_identity(),
+            "callable_bindings": bindings,
+        });
+    }
     if let Some(obs) = &module_elaboration_cache_observation {
         result["execution"]["module_elaboration_cache"] = serde_json::json!({
             "schema_version": obs.schema_version,

@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "verification.test/admitted-callable-bindings",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "9019f24506d403a8feb128a38a408a9f2310047a",
+  "source_artifact": "sha256:7f6251c1682c9f5bcac60d30bd32d1e955bc96dd781505d2e54764ea81412d48",
+  "source_location": "<local-path>/provider_cross_module.mncs",
+  "requested_semantics": "Expose the admitted backend test bindings independently of invocation receipts in native test artifacts.",
+  "obstruction": "verification",
+  "active_profile": "0.18",
+  "backends": [
+    "mncs test"
+  ],
+  "closest_supported_semantics": "The embedded session exposes bindings but artifact output only reports invocation receipts.",
+  "reproducer": "mncs test tests/provider_cross_module.mncs --library native --library ../mncs-stdlib/library --artifacts .mncs/probe",
+  "protected_properties": [
+    "Bind each table to one admitted artifact",
+    "Exclude ordinary helper functions",
+    "Do not infer declarations from receipt output"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Match each invocation against the separately admitted test table",
+    "Verify persisted result and ordinary result agree"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "Missing execution.compiler_callable_bindings with --artifacts at the recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:d6629167b3e44c00f5fb0e8be697294c57a6c9b3d8be280b43ffffa5a9d5d9f3"
+}

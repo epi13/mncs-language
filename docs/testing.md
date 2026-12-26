@@ -109,3 +109,14 @@ status remain responsibilities of their existing experiment/test consumers;
 this operation reports bounded layer agreement only. Store's frozen filesystem
 oracle uses this surface without substituting a compiled backend for research
 verification or rewriting its lifecycle and fault-injection tests.
+
+## Test callable evidence
+
+With `mncs test SOURCE --artifacts DIR`, the native result includes
+`execution.compiler_callable_bindings` (`mncs.test-callable-bindings/1`).
+The table contains the admitted artifact identity and the test entries of
+its callable table. The compiler reads it independently of invocation
+receipts. Consumers can match each receipt to the artifact and the test,
+declaration, callable and signature identities. The table describes the
+compiled closure, which can be smaller than the source inventory.
+Ordinary runs without `--artifacts` keep the existing result shape.
