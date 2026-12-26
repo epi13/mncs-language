@@ -252,6 +252,27 @@ other grant kinds. A call accepts up to 128 inputs of at most 1 GiB each.
 Missing files and overflow fail before execution. The launcher streams
 each input again on every invocation, including cache hits.
 
+### TOML input
+
+For a TOML file use `structured_project` with the explicit transport label
+`mncs.structured-toml/1`. The read uses the same relative path, structured
+grant, size limits and original-byte provenance as a JSON projection.
+File extensions have no effect. Ordinary JSON and identity reads keep their
+existing contracts.
+
+The projection starts with `document`, the decoded TOML table, and `pages`,
+the same table encoded as compact JSON before projection. The latter is
+a sequence of up to 1,024 UTF-8 pages of up to 4,096 bytes each. The owner
+checks its own schema inside `document`. For example, the projection
+`{"document.answer":"count"}` exposes `count = 42` as `document.answer`.
+The original `count` key remains in the pages. Consumers can omit pages
+from their input record when they only need typed fields.
+
+Dates, times and non-finite floats are refused because converting them
+to JSON would change their type or value. Syntax errors identify a byte
+offset without including the input line. The TOML reader does not infer
+or resolve paths found in the document.
+
 ### Inspecting heterogeneous configuration fields
 
 A structured projection can preserve the type of a field even when its

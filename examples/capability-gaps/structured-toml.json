@@ -1,0 +1,32 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.structured/toml-input",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "ba9458d2c48f6ae92137ba1e37e257b63ba114da",
+  "source_artifact": "sha256:205130e338dfc4d59bce32b94c09c026e317b470d9f4b1b6fb0bc87ad51da6a9",
+  "source_location": "<local-path>/mncs-test.toml",
+  "requested_semantics": "Inspect a TOML document and preserve its opaque fields from the same granted snapshot.",
+  "obstruction": "runtime",
+  "active_profile": "0.19",
+  "backends": [
+    "mncs run-app"
+  ],
+  "closest_supported_semantics": "Structured input accepts only JSON at this revision.",
+  "reproducer": "Read count=42 with structured_project and the mncs.structured-toml/1 transport label.",
+  "protected_properties": [
+    "Digest original bytes and keep explicit file grants",
+    "Retain the embedded owner schema and reject lossy conversions"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Body and SSA read the projected integer",
+    "Both reject duplicate TOML keys"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "TOML parse transport absent at the recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:cc48791ab76aa8965c276d65fcfb537ac49483bbc9e3a5884ee713ffa834918e"
+}

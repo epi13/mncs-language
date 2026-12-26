@@ -7,6 +7,8 @@
 //! boundary.  Applications do not receive a dynamic JSON tree and no
 //! application-specific decoder belongs here.
 
+mod toml_input;
+
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -908,9 +910,13 @@ fn decode_document(
     extension_policy: Option<&BTreeSet<String>>,
     projection: Option<&[u8]>,
 ) -> Result<ExecutionValue, StructuredFail> {
-    let json: JsonValue = serde_json::from_slice(bytes).map_err(|error| {
-        StructuredFail::invalid(format!("structured artifact is not valid JSON: {error}"))
-    })?;
+    let json: JsonValue = if schema == toml_input::SCHEMA && projection.is_some() {
+        toml_input::decode(bytes)?
+    } else {
+        serde_json::from_slice(bytes).map_err(|error| {
+            StructuredFail::invalid(format!("structured artifact is not valid JSON: {error}"))
+        })?
+    };
     enforce_json_bounds(&json)?;
     let JsonValue::Object(mut envelope) = json else {
         return Err(StructuredFail::invalid(
