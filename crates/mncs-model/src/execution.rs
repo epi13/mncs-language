@@ -1561,6 +1561,22 @@ fn standard_record_type(program: &Program, name: &str) -> Option<BodyType> {
     })
 }
 
+// A separate nominal result lets consumers request the entire bounded
+// capture without changing the legacy observation window or its flags.
+const PROCESS_CAPTURE_PAGE: usize = 4096;
+const PROCESS_CAPTURE_PAGES: usize =
+    crate::process::MAX_CAPTURE_BYTES.div_ceil(PROCESS_CAPTURE_PAGE);
+
+fn process_capture_pages(bytes: &[u8]) -> ExecutionValue {
+    ExecutionValue::Sequence {
+        values: bytes
+            .chunks(PROCESS_CAPTURE_PAGE)
+            .map(process_bytes_value)
+            .collect::<Vec<_>>()
+            .into(),
+    }
+}
+
 fn process_result_field(
     name: &str,
     result: &crate::process::ProcessResult,
@@ -1613,40 +1629,37 @@ pub(crate) fn process_result_value(
     let BodyType::Record { identity, name } = result_type else {
         return Err("process_run result is not a record type".to_owned());
     };
-    validate_standard_process_record_type(program, identity, name, "ProcessResult")?;
+    let paged = name == "ProcessCapture";
+    let contract = if paged {
+        "ProcessCapture"
+    } else {
+        "ProcessResult"
+    };
+    validate_standard_process_record_type(program, identity, name, contract)?;
     let declaration = program
         .record_types
         .iter()
         .find(|record| record.identity == *identity)
         .ok_or_else(|| "process_run result record declaration is unavailable".to_owned())?;
-    // See the observation path: the transport window truncates, the capture
-    // budget bounds.
     let mut fields = Vec::with_capacity(declaration.fields.len());
     for field in &declaration.fields {
-        let Some(value) = process_result_field(&field.name, result) else {
-            return Err(format!(
-                "process result record contains unsupported field {:?}",
-                field.name
-            ));
+        let value = match (paged, field.name.as_str()) {
+            (true, "stdout") => process_capture_pages(&result.stdout),
+            (true, "stderr") => process_capture_pages(&result.stderr),
+            (true, "stdout_truncated") => ExecutionValue::Boolean {
+                value: result.stdout_truncated,
+            },
+            (true, "stderr_truncated") => ExecutionValue::Boolean {
+                value: result.stderr_truncated,
+            },
+            _ => process_result_field(&field.name, result).ok_or_else(|| {
+                format!(
+                    "process result record contains unsupported field {:?}",
+                    field.name
+                )
+            })?,
         };
         fields.push((field.name.clone(), value));
-    }
-    if fields.len() != 9
-        || ![
-            "duration_ms",
-            "exit_code",
-            "has_exit_code",
-            "stderr",
-            "stderr_truncated",
-            "stdout",
-            "stdout_truncated",
-            "success",
-            "timed_out",
-        ]
-        .iter()
-        .all(|name| fields.iter().any(|(field, _)| field == name))
-    {
-        return Err("process result record does not match the standard field contract".to_owned());
     }
     Ok(ExecutionValue::Record {
         type_identity: identity.clone(),
@@ -1758,7 +1771,7 @@ fn validate_standard_process_record_type(
             "swap_peak_bytes",
             "tree_empty",
         ],
-        "ProcessResult" => &[
+        "ProcessResult" | "ProcessCapture" => &[
             "duration_ms",
             "exit_code",
             "has_exit_code",
@@ -1781,7 +1794,9 @@ fn validate_standard_process_record_type(
     chunked_process_request_fields.extend(["stdin_chunks", "stdin_chunk_count"]);
     let process_request_shape_matches = expected_name == "ProcessRequest"
         && (actual_fields == expected_set || actual_fields == chunked_process_request_fields);
-    if !process_request_shape_matches && actual_fields != expected_set {
+    if declaration.fields.len() != actual_fields.len()
+        || (!process_request_shape_matches && actual_fields != expected_set)
+    {
         return Err(format!(
             "standard process {expected_name} field set does not match mncs.std.process.v1"
         ));
@@ -1917,7 +1932,15 @@ fn validate_standard_process_record_type(
                 | "observation_complete" => Some(bool_type.clone()),
                 _ => None,
             },
-            "ProcessResult" => match field {
+            "ProcessResult" | "ProcessCapture" => match field {
+                "stdout" | "stderr" if expected_name == "ProcessCapture" => {
+                    Some(BodyType::Sequence {
+                        element: Box::new(byte_view(SequenceBound::UpTo(
+                            PROCESS_CAPTURE_PAGE as u32,
+                        ))),
+                        bound: SequenceBound::UpTo(PROCESS_CAPTURE_PAGES as u32),
+                    })
+                }
                 "exit_code" => Some(i64_type.clone()),
                 "has_exit_code" | "success" | "timed_out" | "stdout_truncated"
                 | "stderr_truncated" => Some(bool_type.clone()),

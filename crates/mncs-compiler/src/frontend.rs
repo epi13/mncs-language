@@ -3001,6 +3001,43 @@ fn elaborate_linked_module_with_source_map(
     if mncs_syntax::profile_at_least(&ast.language_version.text, SOURCE_PROFILE_VERSION_0_9) {
         record_types_by_name.extend(context.qualified_record_types.clone());
     }
+    // A field can retain a local short name across linking. Resolve that
+    // name in its declaring module before looking through the caller's
+    // aliases. Only rewrite the lookup copies, never the ABI declarations.
+    let mut field_nominals = BTreeMap::new();
+    for (name, id) in record_types_by_name
+        .values()
+        .map(|ty| (&ty.name, &ty.identity))
+        .chain(
+            finite_types_by_name
+                .values()
+                .map(|ty| (&ty.name, &ty.identity)),
+        )
+    {
+        if let Some(module) = id.declaring_module() {
+            field_nominals
+                .entry(module)
+                .or_insert_with(BTreeMap::new)
+                .insert(name.clone(), id.0.clone());
+        }
+    }
+    for record in record_types_by_name.values_mut() {
+        let Some(owner) = record.identity.declaring_module() else {
+            continue;
+        };
+        let Some(names) = field_nominals.get(&owner) else {
+            continue;
+        };
+        for field in &mut record.fields {
+            let mut leaf = field.field_type.as_str();
+            while let Some((element, _)) = leaf.strip_prefix('[').and_then(|s| s.rsplit_once(';')) {
+                leaf = element.trim();
+            }
+            if let Some(identity) = names.get(leaf) {
+                field.field_type = field.field_type.replacen(leaf, identity, 1);
+            }
+        }
+    }
     let mut functions = Vec::new();
     let mut operation_sources = BTreeMap::new();
     let mut names = std::collections::BTreeSet::new();

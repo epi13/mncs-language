@@ -4070,3 +4070,24 @@ fn module_elaboration_cache_preserves_local_shadowing_nominal_types_and_disk_bac
     );
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
+
+#[test]
+fn imported_field_sequences_keep_their_owners_when_leaf_names_collide() {
+    let resolver = MapResolver::default()
+        .with("lib.one", "mncs 0.19; module lib.one; record Entry { id: u64 } record First { items: [Entry; up_to 4] }")
+        .with("lib.two", "mncs 0.19; module lib.two; record Entry { flag: bool } record Second { items: [Entry; up_to 4] }");
+    let source = r#"
+mncs 0.19;
+module root;
+use lib.one as a;
+use lib.two as b;
+fn make(items: [a.Entry; up_to 4]) -> (result: First) {
+    return First { items: items };
+}
+fn project(value: Second) -> (result: [b.Entry; up_to 4]) {
+    return value.items;
+}
+"#;
+    elaborate(&resolver, source).expect("both local field identities resolve");
+    assert!(elaborate(&resolver, &source.replace("[a.Entry;", "[b.Entry;")).is_err());
+}
