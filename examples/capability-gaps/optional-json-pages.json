@@ -1,0 +1,33 @@
+{
+  "artifact_kind": "mncs.capability_gap",
+  "contract_revision": "0.1",
+  "gap_id": "runtime.structured/optional-json-pages",
+  "producer": "mncs-test",
+  "compiler_identity": "mncs-language",
+  "source_revision": "251b9b061df8c9c2c11e2f73d250fcb82fe7411e",
+  "source_artifact": "sha256:b0fea62f9dc835522cd93bd9a5067a409507db7694341b968a8504dfaaa00d69",
+  "source_location": "<local-path>/tools/mncs_test.py",
+  "requested_semantics": "Preserve omission of opaque execution arguments separately from explicit JSON null.",
+  "obstruction": "runtime",
+  "active_profile": "0.19",
+  "backends": [
+    "body",
+    "ssa"
+  ],
+  "closest_supported_semantics": "Required pages reject omission and nullable pages collapse it to null.",
+  "reproducer": "Project v from [{}, {\"v\":null}, {\"v\":[]}].",
+  "protected_properties": [
+    "No sentinel collision with present values",
+    "Preserve document bounds and required reads"
+  ],
+  "approximation_prohibited": true,
+  "evidence_requirements": [
+    "Zero pages for omission only",
+    "Present values retain compact JSON pages"
+  ],
+  "status": "FAIL",
+  "unresolved_fields": [
+    "No presence-preserving opaque field projection at the recorded revision"
+  ],
+  "identity": "mncs:0.2:capability-gap:7ab4f62cf335d9429cfb8d2f6775a497225dad2edc9b1cce10e60cd7d28bc165"
+}

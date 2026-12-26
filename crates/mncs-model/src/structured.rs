@@ -402,10 +402,15 @@ fn project_at(
             fields.insert(key.to_owned(), pages);
         } else if projection_flag(rule, "json_pages")
             || projection_flag(rule, "nullable_json_pages")
+            || projection_flag(rule, "optional_json_pages")
         {
             let item = match fields.get(key) {
                 Some(item) => item,
                 None if projection_flag(rule, "nullable_json_pages") => &JsonValue::Null,
+                None if projection_flag(rule, "optional_json_pages") => {
+                    fields.insert(key.to_owned(), JsonValue::Array(Vec::new()));
+                    return Ok(());
+                }
                 None => {
                     return Err(StructuredFail::invalid(
                         "required JSON projection is missing",
@@ -472,6 +477,7 @@ fn apply_projection(document: &mut JsonValue, policy: &[u8]) -> Result<(), Struc
                 || projection_flag(&rule, "text_pages")
                 || projection_flag(&rule, "json_pages")
                 || projection_flag(&rule, "nullable_json_pages")
+                || projection_flag(&rule, "optional_json_pages")
                 || projection_flag(&rule, "scalar")
                 || rule.as_array().is_some_and(Vec::is_empty)
                 || projection_flag(&rule, "json_document")
@@ -2758,6 +2764,24 @@ mod tests {
             assert!(apply_projection(&mut doc, policy).is_err());
         }
         assert!(utf8_pages(&"a".repeat(4096 * 1024 + 1)).is_err());
+    }
+
+    #[test]
+    fn optional_json_pages_preserve_presence() {
+        let gap: crate::CapabilityGap = serde_json::from_str(include_str!(
+            "../../../examples/capability-gaps/optional-json-pages.json"
+        ))
+        .unwrap();
+        gap.verify_identity().unwrap();
+        let mut doc = serde_json::json!({"items":[{},{"v":null},{"v":[]},{"v":false},{"v":""}]});
+        apply_projection(&mut doc, br#"{"items.*.v":{"optional_json_pages":true}}"#).unwrap();
+        assert_eq!(
+            doc["items"],
+            serde_json::json!([
+                {"v":[]}, {"v":["null"]}, {"v":["[]"]}, {"v":["false"]}, {"v":["\"\""]}
+            ])
+        );
+        assert!(apply_projection(&mut doc, br#"{"v":{"optional_json_pages":false}}"#).is_err());
     }
 
     #[test]

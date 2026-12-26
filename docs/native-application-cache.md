@@ -188,8 +188,10 @@ with sorted object keys and UTF-8 strings into up to 1024 pages of at most
 4096 bytes each. Pages end on character boundaries. Concatenate them without
 separators to recover the JSON encoding. An explicit null emits `null`.
 Missing fields fail unless the field uses `{"nullable_json_pages":true}`,
-which encodes a missing field as `null`. The structured document limits
-still apply. Use `sha256_pages` to digest the resulting byte stream.
+which encodes a missing field as `null`, or `{"optional_json_pages":true}`,
+which returns zero pages only for a missing field. Every present value
+produces at least one page, including explicit null and empty collections.
+The structured document limits still apply. Use `sha256_pages` to digest the resulting byte stream.
 
 Use `{"text_pages":true}` for the decoded UTF-8 bytes of a required string.
 The projection emits no JSON quotes or escapes. It consumes the longest
