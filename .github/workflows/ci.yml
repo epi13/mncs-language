@@ -23,6 +23,22 @@ jobs:
           ref: f06513c35583ab74258b360ca4a903d9b487f14f
           path: bootstrap
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: epi13/mncs-compiler
+          ref: a83f64954d64067bbd32dae43288a60d27ed528e
+          path: compiler
+          sparse-checkout: bootstrap/gen10
+          persist-credentials: false
+      - name: Apply the Compiler's ordered Gen-10 bootstrap series
+        shell: bash
+        working-directory: bootstrap
+        run: |
+          set -euo pipefail
+          for patch in windows-publication linux-literal-process owned-admission paged-observation application-stdin static-proofs native-call-files native-cache-lock inventory-closure test-receipt exclusive-status named-mutations tcp-exchange tcp-frame iteration-steps literal-range terminal windows-file-sync stream-observation ordered-libraries generic-span prefix-view wasm-digest process-digest jit-digest object-digest thread-arenas artifact-hex parallel-admission session-fingerprint surviving-divisor checked-index float-vectors lane-ranges lane-flow lane-reuse binary64-math binary64-power module-constants finite-default intrinsic-success checked-offsets ordered-differences selected-suffix interactive-input expr-elaboration-stack structured-grant-root fast-native-cache; do
+            git apply --cached "../compiler/bootstrap/gen10/$patch.patch"
+          done
+          git checkout-index -f -a
       - name: Fetch pinned canonical stdlib bundle and native test assertions
         shell: bash
         run: |
@@ -31,6 +47,7 @@ jobs:
           STDLIB_COMMIT="$(jq -er '.commit | select(test("^[0-9a-f]{40}$"))' "$pin")"
           git init mncs-stdlib
           git -C mncs-stdlib fetch --depth=1 https://github.com/epi13/mncs-stdlib.git "$STDLIB_COMMIT"
+          git -C mncs-stdlib -c core.autocrlf=false checkout FETCH_HEAD -- library
           mkdir -p mncs-stdlib/dist
           git -C mncs-stdlib show FETCH_HEAD:dist/stdlib-bundle.json > mncs-stdlib/dist/stdlib-bundle.json
           git -C mncs-stdlib show FETCH_HEAD:stdlib-manifest.json > mncs-stdlib/stdlib-manifest.json
@@ -88,6 +105,12 @@ jobs:
           cmp docs/language-capability-deltas.json target/deltas.json
           cmp docs/language-capabilities.json target/index.json
 
+          # A full rebuild must derive every module from the pinned sources.
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities rebuild-deltas ../mncs-stdlib/library | jq -bS . > target/full-deltas.json
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities rebuild-index ../mncs-stdlib/library | jq -bS . > target/full-index.json
+          cmp docs/language-capability-deltas.json target/full-deltas.json
+          cmp docs/language-capabilities.json target/full-index.json
+
           "$MNCS_BIN" abi examples/source/abi-view-returns.mncs > target/views.json
           "$MNCS_BIN" run-launcher bin/mncs-language host-bindings python target/views.json > target/views.py
           "$MNCS_BIN" run-launcher bin/mncs-language host-bindings rust target/views.json > target/views.rs
@@ -98,6 +121,14 @@ jobs:
           "$MNCS_BIN" run-launcher bin/mncs-language host-bindings rust target/records.json > target/records.rs
           grep -Fq 'def identity_pair(' target/records.py
           grep -Fq 'pub fn identity_pair(' target/records.rs
+          grep -Fq 'class WordPair:' target/records.py
+          grep -Fq 'pub struct WordPair' target/records.rs
+          "$MNCS_BIN" abi examples/source/test/nominal/machine.mncs > target/nominal.json
+          "$MNCS_BIN" run-launcher bin/mncs-language host-bindings python target/nominal.json > target/nominal.py
+          "$MNCS_BIN" run-launcher bin/mncs-language host-bindings rust target/nominal.json > target/nominal.rs
+          grep -Fq 'class Phase(Enum):' target/nominal.py
+          grep -Fq 'pub enum Phase' target/nominal.rs
+          python -m py_compile target/views.py target/records.py target/nominal.py
           jq -b '.interface_identity = "invalid"' target/records.json > target/invalid.json
           if "$MNCS_BIN" run-launcher bin/mncs-language host-bindings python target/invalid.json; then
             echo "Invalid ABI identity was accepted" >&2

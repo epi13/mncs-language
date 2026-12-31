@@ -1,0 +1,156 @@
+{
+  "schema_version": "mncs.capability-guide/1",
+  "examples": [
+    {
+      "compiler_source_identity": "",
+      "identity": "mncs.example/bounded-collections/1",
+      "inventory_identity": "",
+      "path": "examples/source/bounded-min.mncs",
+      "profile": "",
+      "source_identity": "",
+      "topics": [
+        "bounded collections"
+      ],
+      "verification": "examples/source and compiler test suites"
+    },
+    {
+      "compiler_source_identity": "",
+      "identity": "mncs.example/identity/1",
+      "inventory_identity": "",
+      "path": "examples/source/identity.mncs",
+      "profile": "",
+      "source_identity": "",
+      "topics": [
+        "identity"
+      ],
+      "verification": "examples/source and compiler test suites"
+    },
+    {
+      "compiler_source_identity": "",
+      "identity": "mncs.example/effects/1",
+      "inventory_identity": "",
+      "path": "examples/source/cre3-retry-authority.mncs",
+      "profile": "",
+      "source_identity": "",
+      "topics": [
+        "effects"
+      ],
+      "verification": "examples/source and compiler test suites"
+    },
+    {
+      "compiler_source_identity": "",
+      "identity": "mncs.example/structured-artifacts/1",
+      "inventory_identity": "",
+      "path": "examples/source/structured-artifact.mncs",
+      "profile": "",
+      "source_identity": "",
+      "topics": [
+        "structured artifacts"
+      ],
+      "verification": "examples/source and compiler test suites"
+    },
+    {
+      "compiler_source_identity": "",
+      "identity": "mncs.example/applications/1",
+      "inventory_identity": "",
+      "path": "examples/source/application-entry.mncs",
+      "profile": "",
+      "source_identity": "",
+      "topics": [
+        "applications"
+      ],
+      "verification": "examples/source and compiler test suites"
+    }
+  ],
+  "topics": [
+    {
+      "description": "Use statically bounded sequences, vectors, and builders so capacity is explicit.",
+      "guidance": [
+        "Prefer the generic bounded builder over width-specific application helpers.",
+        "Profile 0.19 admits sequence capacities through 4096 while retaining finite bounds."
+      ],
+      "id": "bounded collections",
+      "modules": [
+        "mncs.core.sequences.v1",
+        "mncs.core.vector.v1",
+        "mncs.std.process.v1"
+      ],
+      "profiles": [
+        "0.1",
+        "0.19"
+      ]
+    },
+    {
+      "description": "Declare and preserve capability/effect authority at the source boundary.",
+      "guidance": [
+        "An effect declaration is part of the semantic contract, not host-side metadata."
+      ],
+      "id": "effects",
+      "modules": [
+        "mncs.core.proof_admit.v1",
+        "mncs.std.application.v1"
+      ],
+      "profiles": [
+        "0.6",
+        "0.18",
+        "0.19"
+      ]
+    },
+    {
+      "description": "Read, write, and publish typed artifacts through the structured artifact effects.",
+      "guidance": [
+        "Keep persistent schema identities separate from implementation filenames."
+      ],
+      "id": "structured artifacts",
+      "modules": [
+        "mncs.std.store.v1"
+      ],
+      "profiles": [
+        "0.18",
+        "0.19"
+      ]
+    },
+    {
+      "description": "Bind source, content, revision, evidence, and artifact identities explicitly.",
+      "guidance": [
+        "Prefer identity-bearing records over ambient host state."
+      ],
+      "id": "identity",
+      "modules": [
+        "mncs.core.identity.v1",
+        "mncs.core.version.v1"
+      ],
+      "profiles": [
+        "0.1"
+      ]
+    },
+    {
+      "description": "Select a language profile from the authoritative source-profile registry.",
+      "guidance": [
+        "Use the current profile unless a compatibility boundary explicitly requires an older profile."
+      ],
+      "id": "profiles",
+      "modules": [],
+      "profiles": [
+        "0.19"
+      ]
+    }
+  ],
+  "projections": {
+    "capsule": true,
+    "delta": true,
+    "effects": true,
+    "module_dependencies": true,
+    "profile_compatibility": true,
+    "provenance": true,
+    "symbol": true,
+    "topic": true
+  },
+  "evolution": "source facts evolve in place; persistent contracts carry explicit identities",
+  "standard_library_namespaces": [
+    "mncs.core",
+    "mncs.family",
+    "mncs.jit",
+    "mncs.std"
+  ]
+}

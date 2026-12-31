@@ -157,7 +157,8 @@
         "examples/source/cre3-retry-authority.mncs",
         "examples/source/structured-artifact.mncs",
         "examples/source/application-entry.mncs",
-        "docs/language-capabilities.json"
+        "docs/language-capabilities.json",
+        "tools/capability-guide.json"
       ],
       "subjects": [
         {
@@ -234,7 +235,8 @@
         "tools/capabilities.mncs",
         "tools/language/capabilities_core.mncs",
         "tools/capabilities.json",
-        "tools/language/paged_writer.mncs"
+        "tools/language/paged_writer.mncs",
+        "tools/language/catalog.mncs"
       ]
     },
     {
@@ -249,7 +251,8 @@
         "examples/source/identity.mncs",
         "examples/source/cre3-retry-authority.mncs",
         "examples/source/structured-artifact.mncs",
-        "examples/source/application-entry.mncs"
+        "examples/source/application-entry.mncs",
+        "tools/capability-guide.json"
       ],
       "subjects": [
         {
@@ -361,7 +364,8 @@
         "tools/capabilities.mncs",
         "tools/language/capabilities_core.mncs",
         "tools/capabilities.json",
-        "tools/language/paged_writer.mncs"
+        "tools/language/paged_writer.mncs",
+        "tools/language/catalog.mncs"
       ]
     }
   ]

@@ -52,6 +52,10 @@
       "fs_mkdir",
       "fs_positioned_write",
       "fs_sync_barrier",
+      "fs_try_create_file",
+      "fs_try_delete",
+      "fs_try_truncate",
+      "fs_try_write_at",
       "fs_write_effect",
       "generic_specialization",
       "host_effects",
@@ -1370,7 +1374,7 @@
     ]
   },
   "compiler_inventory_identity": "sha256:02b0e3a61d1d257070ee9fc2c1090a3e2d8273d4a055855a3eb91eacddcd578a",
-  "content_identity": "sha256:7550bb66d3f605817310f7d176e23e9e81ac77201460373c0693ea8b7c036e1e",
+  "content_identity": "sha256:526bd7d8bd0252fd1e22d7a0ea9d9bdce3beb436016206443a424dd30ee1bd59",
   "current_profile": "0.19",
   "examples": [
     {
@@ -13383,7 +13387,7 @@
     {
       "kind": "projection_generator",
       "path": "tools/capabilities.mncs",
-      "source_identity": "sha256:5e0568a54b9fca51ca0e1f8e704e8fe0fde2dc9612e57b1434c595d7bc211d68"
+      "source_identity": "sha256:7f155afc3dfd05d661a92ce5a73c5dc7ee8846f78e308626003a0498ca320666"
     }
   ],
   "schema_version": "mncs.language-capabilities/1",

@@ -48,6 +48,30 @@ The renderer verifies the prior content and journal identities, every
 adjacent link, the external compiler inventory and the pinned bundle. It
 refreshes declaration identities and byte digests for the five examples
 and the projection generator. It preserves the verified module, profile
-and compiler catalogs. A new compiler inventory, registry or bundle requires
-a separate full inventory refresh. The incremental renderer refuses those
-changes. Never update the recorded identities by hand.
+and compiler catalogs. Use a full rebuild after changing the compiler, registry, guide, or bundle.
+
+## Rebuild from source
+
+Use a checkout of the Stdlib commit in the pin. Its source directory is
+needed only for full regeneration. Set MNCS_STDLIB_ROOT to the checkout
+root and MNCS_STDLIB_BUNDLE to its verified distribution bundle. The
+compiler rebuilds the bundle from these sources and the tool rejects a
+different identity, module count, module name, or profile. Curated topics
+and example paths live in the capability guide.
+
+```bash
+set -euo pipefail
+mkdir -p target
+bin/mncs-language capabilities rebuild-deltas "$MNCS_STDLIB_ROOT/library" | jq -S . > target/deltas.json
+bin/mncs-language capabilities rebuild-index "$MNCS_STDLIB_ROOT/library" | jq -S . > target/index.json
+jq -es '.[0].deltas[-1].current_content_identity == .[1].content_identity' target/deltas.json target/index.json
+mv target/deltas.json docs/language-capability-deltas.json
+mv target/index.json docs/language-capabilities.json
+bin/mncs-language capabilities check
+```
+
+The index command operates without either generated document. The delta
+command verifies the previous journal and index before comparing them to
+a full rebuild. Recover prior history from Git if it is missing. An
+unchanged rebuild leaves history intact. CI compares both forms of
+generation against the committed documents.

@@ -116,6 +116,8 @@
         "inputs=examples/source/structured-artifact.mncs",
         "--grant-sha256",
         "inputs=examples/source/application-entry.mncs",
+        "--grant-fs",
+        "journal=spec",
         "--",
         {
           "relative": "unset",

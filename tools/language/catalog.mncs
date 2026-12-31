@@ -1,0 +1,101 @@
+mncs 0.19;
+
+// Reconstruct module facts from syntax inventories. Preserve declaration
+// order for symbols, and order exported names independently of declaration kind.
+module language.catalog;
+record Decl { identity: [byte; up_to 4096], kind: [byte; up_to 64], name: [byte; up_to 128], exported: bool }
+record Symbol { identity: [byte; up_to 4096], kind: [byte; up_to 64], name: [byte; up_to 128] }
+record SourceEffect { kind: [byte; up_to 64], target: [byte; up_to 64], grant_name: [byte; up_to 64] }
+record EffectRow { action: [byte; up_to 64], target: [byte; up_to 64], grant_name: [byte; up_to 64] }
+record Callable { capabilities: [[byte; up_to 128]; up_to 32], effects: [SourceEffect; up_to 32] }
+record Inventory {
+    module: [byte; up_to 128], source_profile: [byte; up_to 64],
+    source_artifact_identity: [byte; up_to 128], inventory_identity: [byte; up_to 128],
+    declarations: [Decl; up_to 256], callables: [Callable; up_to 256]
+}
+record Source { name: [byte; up_to 128], path: [byte; up_to 128], profile: [byte; up_to 64], content_sha256: [byte; up_to 64] }
+record Bundle { bundle_identity: [byte; up_to 256], modules: [Source; up_to 128] }
+record Facts {
+    module: [byte; up_to 128], profile: [byte; up_to 64], path: [byte; up_to 256],
+    source_identity: [byte; up_to 128], compiler_source_identity: [byte; up_to 128], inventory_identity: [byte; up_to 128],
+    symbols: [Symbol; up_to 256], exports: [[byte; up_to 128]; up_to 256], imports: [[byte; up_to 128]; up_to 256],
+    capabilities: [[byte; up_to 128]; up_to 256], effects: [EffectRow; up_to 256]
+}
+fn less(a: [byte; up_to 256], b: [byte; up_to 256]) -> (result: bool) {
+    iterate i over a carrying active: bool = true {
+        if i >= b.len { return false; }
+        if a[i] != b[i] { return a[i] < b[i]; }
+        next active = active;
+    }
+    return a.len < b.len;
+}
+record Set { values: [[byte; up_to 128];256], count: u64 }
+fn empty() -> (result: Set) {
+    let blank: [byte; up_to 128] = [];
+    return Set { values: [blank;256], count: 0 };
+}
+fn insert(s: Set, x: [byte; up_to 128]) -> (result: Set) {
+    let base: Set = Set { values: replace(s.values,s.count,x), count: s.count+1 };
+    iterate i up_to 256 carrying r: Set = base {
+        if i >= s.count { return r; }
+        let j: u64 = s.count-i;
+        let y: [byte; up_to 128] = r.values[j-1];
+        if x == y { return s; }
+        if !less(x,y) { return r; }
+        next r = Set { ..r, values: replace(replace(r.values,j,y),j-1,x) };
+    }
+    return r;
+}
+record Listing { names: Set, imports: Set, symbols: [Symbol;256], count: u64 }
+fn declaration(s: Listing, d: Decl) -> (result: Listing) {
+    if d.kind == [109,111,100,117,108,101] { return s; }
+    let sym: Symbol = Symbol { identity: d.identity, name: d.name, kind: d.kind };
+    return Listing { names: select(d.exported,insert(s.names,d.name),s.names),
+        imports: select(d.kind==[105,109,112,111,114,116],insert(s.imports,d.name),s.imports),
+        symbols: replace(s.symbols,s.count,sym), count: s.count+1 };
+}
+record Rights { caps: Set, effects: [EffectRow;256], count: u64 }
+fn add_effect(s: Rights, x: SourceEffect) -> (result: Rights) {
+    let e: EffectRow = EffectRow { action: x.kind, target: x.target, grant_name: x.grant_name };
+    let base: Rights = Rights { ..s, effects: replace(s.effects,s.count,e), count: s.count+1 };
+    iterate i up_to 256 carrying r: Rights = base {
+        if i >= s.count { return r; }
+        let j: u64 = s.count-i;
+        let y: EffectRow = r.effects[j-1];
+        if e.action==y.action && e.target==y.target && e.grant_name==y.grant_name { return s; }
+        let before: bool = less(e.action,y.action) || (e.action==y.action && (less(e.target,y.target)
+            || (e.target==y.target && less(e.grant_name,y.grant_name))));
+        if !before { return r; }
+        next r = Rights { ..r, effects: replace(replace(r.effects,j,y),j-1,e) };
+    }
+    return r;
+}
+fn permissions(s: Rights, c: Callable) -> (result: Rights) {
+    iterate i over c.capabilities carrying caps: Set = s.caps {
+        next caps = insert(caps,c.capabilities[i]);
+    }
+    iterate i over c.effects carrying r: Rights = Rights { ..s, caps: caps } {
+        next r = add_effect(r,c.effects[i]);
+    }
+    return r;
+}
+fn facts(i: Inventory, m: Source) -> (result: Facts) {
+    let blank: Symbol = Symbol { identity: [], name: [], kind: [] };
+    let none: EffectRow = EffectRow { action: [], target: [], grant_name: [] };
+    iterate j over i.declarations carrying s: Listing = Listing { symbols: [blank;256], count: 0, names: empty(), imports: empty() } {
+        next s = declaration(s,i.declarations[j]);
+    }
+    iterate j over i.callables carrying r: Rights = Rights { caps: empty(), effects: [none;256], count: 0 } {
+        next r = permissions(r,i.callables[j]);
+    }
+    let path_prefix: [byte;20] = [109,110,99,115,45,115,116,100,108,105,98,58,108,105,98,114,97,114,121,47];
+    let zeros: [byte;256] = [0;256];
+    let path: [byte;256] = copy_span(copy_span(zeros,0,path_prefix,0,20),20,m.path,0,m.path.len);
+    let digest_prefix: [byte;7] = [115,104,97,50,53,54,58];
+    let pad: [byte;128] = [0;128];
+    let digest: [byte;128] = copy_span(copy_span(pad,0,digest_prefix,0,7),7,m.content_sha256,0,64);
+    return Facts { module: i.module, profile: i.source_profile, path: path[0..20+m.path.len],
+        source_identity: digest[0..71], compiler_source_identity: i.source_artifact_identity, inventory_identity: i.inventory_identity,
+        symbols: s.symbols[0..s.count], exports: s.names.values[0..s.names.count], imports: s.imports.values[0..s.imports.count],
+        capabilities: r.caps.values[0..r.caps.count], effects: r.effects[0..r.count] };
+}

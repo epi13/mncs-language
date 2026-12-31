@@ -12,6 +12,7 @@
   "required_capabilities": [
     "inputs",
     "compiler",
-    "records"
+    "records",
+    "journal"
   ]
 }

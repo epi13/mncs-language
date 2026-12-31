@@ -50,8 +50,11 @@ user process service available. This application grants only `/usr/bin/sleep`
 and requires observation, cancellation and complete reaping. The ordinary
 test runner cannot grant process effects.
 
-Each file in `tests/vectors/` specifies a corpus independently of the program
-being tested. Preserve integer magnitudes and binary64 bit patterns exactly.
+The numeric recipes supply operands and target names. MNCS computes
+results and traps for both stage corpora and all three pressure corpora.
+The checked-in execution fixtures independently pin the exact reference
+bytes, including signed zero, subnormals, nonfinite inputs and u64 limits.
+Keep explicit effect and interoperability expectations in the other recipes.
 For example, regenerate the full ABI corpus with
 `bin/mncs-language corpora gen-abi-view-returns`. CI compares every generated
 byte with its fixture, including trap, rejection and effect cases. The five
