@@ -127,6 +127,11 @@ fn vector_path(name: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
     return [];
 }
 
+fn verify_mode(ctx: ApplicationContext) -> (result: bool) {
+    if ctx.argv.len == 0 { return true; }
+    return ctx.argv[0] == [118,101,114,105,102,121];
+}
+
 fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
     capability journal
     effect fs_list authorized_by journal
@@ -136,7 +141,7 @@ fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
     effect structured_write authorized_by records
     effect sha256_digest authorized_by records
 {
-    if ctx.argv.len > 0 && ctx.argv[0] != [118,101,114,105,102,121] {
+    if !verify_mode(ctx) {
         let name: [byte; up_to 1024] = ctx.argv[0];
         let path: [byte; up_to 1024] = vector_path(name);
         if path.len == 0 || ctx.argv.len != 1 {
