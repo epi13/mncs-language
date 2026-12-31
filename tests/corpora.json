@@ -1,0 +1,57 @@
+{
+  "files": [
+    {
+      "digest": "73ea78f825ca10920d69611945acfc8041b18bcd07cdc1ea90579855936f17a2",
+      "name": "abi-view-returns-corpus.json"
+    },
+    {
+      "digest": "f2d38da1190c4c003be690da4e556dde6845e324149085d938b590ead6327a0e",
+      "name": "abi-view-returns-traps-corpus.json"
+    },
+    {
+      "digest": "f82b289548292d422e767c750809a86b341b5279c1a9fff2acabb00888b8151f",
+      "name": "arithmetic-envelope-corpus.json"
+    },
+    {
+      "digest": "e83e900c3040bc06976897ce11133604a5d6054f17e6d5465e37a9b5458566e7",
+      "name": "crypto-verify-corpus.json"
+    },
+    {
+      "digest": "efa9bd9378ee81989fd58fc903c0db001f475c849e1181eb08ab13611df2f5d8",
+      "name": "crypto-verify-reject-corpus.json"
+    },
+    {
+      "digest": "5c7e2d69d34b74fd3fd641c8b2bc817cfe70ef1e2da998e4d60d34d113d95227",
+      "name": "fs-scan-corpus.json"
+    },
+    {
+      "digest": "b9f7540ef2f67f516ae835904a927a9f25957c6d96a3fccc7373e0504520022b",
+      "name": "host-read-scan-corpus.json"
+    },
+    {
+      "digest": "218deb3b5af18893c793d303403e6d20da18cd548ee67cc01c141ef4d15542a1",
+      "name": "import-nominal-corpus.json"
+    },
+    {
+      "digest": "69b50e6928cab1ecb4ae074a4355fee5a49760a42d59fd8d9c95c4e3cc03d342",
+      "name": "pressure-f64-arrays-corpus.json"
+    },
+    {
+      "digest": "85166dff7c5616077c3fffd07d22b41c1701bb01d165e57048db10b8c421874e",
+      "name": "pressure-symbol-hygiene-corpus.json"
+    },
+    {
+      "digest": "e845dc6f3e6415b51dd0e23e284a941e072bf8b16736e0f7aa4c2494490b4199",
+      "name": "pressure-u64-highbit-corpus.json"
+    },
+    {
+      "digest": "e2c66874ba0a02250f94169eb9114eaa9211978db542dd5b7069608400e1c7ef",
+      "name": "stage-c1-float-corpus.json"
+    },
+    {
+      "digest": "1fecb2cc2589fe24bf60d5af7a565d2e0cc7f2ae2c4c67b744b8d6ec35e367af",
+      "name": "stage-c2-trig-corpus.json"
+    }
+  ],
+  "schema_version": "mncs.language-corpora/1"
+}

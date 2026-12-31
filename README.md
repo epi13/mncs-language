@@ -19,17 +19,32 @@ binding generator. Compiler conformance requires a separate compiler run.
 MNCS Language investigates the opposite arrangement from conventional languages: contracts, effects, capabilities, assumptions, failure semantics, resource bounds, machine intent, and evidence are part of a program's meaning from the beginning -- machine-native without being machine-exclusive.
 
 ```bash
-python3 scripts/check_language.py
+bin/mncs-language check
 ```
 
 ```bash
-python3 scripts/test_generate_host_bindings.py
+bin/mncs-language capabilities check
+```
+
+```bash
+bin/mncs-language test-host-bindings
+```
+
+```bash
+bin/mncs-language test-capabilities
+```
+
+```bash
+bin/mncs-language test-conformance
+```
+
+```bash
+bin/mncs-language test-first-class
 ```
 
 Declared capabilities (declarations do not establish execution health):
 
 - `capability-index/1` — generated-language-projection (experimental)
-- `core-standard-library/1` — mncs-library (experimental)
 - `source-profile/0.19` — language-profile (experimental)
 
 Semantic sources and ownership: `.mncs/projections.json`.

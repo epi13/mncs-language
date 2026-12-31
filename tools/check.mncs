@@ -1,0 +1,317 @@
+mncs 0.19;
+
+// Native language repository validator.
+// Replaces scripts/check_language.py and enforces stdlib consolidation
+// and host-code retirement invariants.
+module language.check;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use language.paged_writer as pw;
+
+record StdlibPin {
+    schema_version: [byte; up_to 64],
+    repository: [byte; up_to 64],
+    commit: [byte; up_to 64],
+    bundle_identity: [byte; up_to 256],
+    bundle_sha256: [byte; up_to 128],
+    manifest_sha256: [byte; up_to 128],
+    module_count: u64
+}
+
+record ProvideContract {
+    contract: [byte; up_to 128],
+    version: [byte; up_to 64]
+}
+
+record ConsumeContract {
+    contract: [byte; up_to 128]
+}
+
+record Contracts {
+    provides: [ProvideContract; up_to 32],
+    consumes: [ConsumeContract; up_to 32]
+}
+
+record ProjectManifest {
+    repository: [byte; up_to 64],
+    contracts: Contracts
+}
+
+record ProfileEntry {
+    version: [byte; up_to 32],
+    status: [byte; up_to 32],
+    spec_document: [byte; up_to 256]
+}
+
+record CapModule {
+    module: [byte; up_to 256],
+    path: [byte; up_to 256],
+    profile: [byte; up_to 64],
+    source_identity: [byte; up_to 128],
+    inventory_identity: [byte; up_to 128]
+}
+
+record CapExample {
+    identity: [byte; up_to 128],
+    path: [byte; up_to 256],
+    profile: [byte; up_to 64],
+    source_identity: [byte; up_to 128],
+    inventory_identity: [byte; up_to 128]
+}
+
+record CompilerInv {
+    schema_version: [byte; up_to 64],
+    inventory_identity: [byte; up_to 128]
+}
+
+record CapIndex {
+    schema_version: [byte; up_to 64],
+    current_profile: [byte; up_to 32],
+    stdlib_bundle_identity: [byte; up_to 256],
+    compiler_inventory_identity: [byte; up_to 128],
+    compiler_inventory: CompilerInv,
+    profiles: [ProfileEntry; up_to 32],
+    library_modules: [CapModule; up_to 128],
+    examples: [CapExample; up_to 16],
+    content_identity: [byte; up_to 128]
+}
+
+record DeltaEntry {
+    previous_content_identity: [byte; up_to 128],
+    current_content_identity: [byte; up_to 128]
+}
+
+record DeltaHistory {
+    schema_version: [byte; up_to 64],
+    retention: u64,
+    deltas: [DeltaEntry; up_to 16],
+    history_identity: [byte; up_to 128]
+}
+
+fn starts_with(hay: [byte; up_to 64], pfx: [byte; up_to 64]) -> (result: bool) {
+    if pfx.len > hay.len { return false; }
+    return hay[0..pfx.len] == pfx;
+}
+
+fn ends_with(hay: [byte; up_to 64], sfx: [byte; up_to 64]) -> (result: bool) {
+    if sfx.len > hay.len { return false; }
+    let start: u64 = hay.len - sfx.len;
+    return hay[start..hay.len] == sfx;
+}
+
+fn is_forbidden_entry(name: [byte; up_to 64]) -> (result: bool) {
+    return name == [67, 97, 114, 103, 111, 46, 116, 111, 109, 108]
+        || name == [99, 114, 97, 116, 101, 115]
+        || name == [108, 105, 98, 114, 97, 114, 121]
+        || name == [115, 99, 114, 105, 112, 116, 115]
+        || name == [112, 114, 111, 106, 101, 99, 116, 111, 114]
+        || starts_with(name, [99, 114, 97, 116, 101, 115, 47])
+        || starts_with(name, [108, 105, 98, 114, 97, 114, 121, 47])
+        || starts_with(name, [115, 99, 114, 105, 112, 116, 115, 47])
+        || starts_with(name, [112, 114, 111, 106, 101, 99, 116, 111, 114, 47])
+        || ends_with(name, [46, 112, 121])
+        || ends_with(name, [46, 114, 115]);
+}
+
+fn has_forbidden_root_entry() -> (result: bool)
+    capability repo
+    effect fs_list authorized_by repo
+{
+    let count: u64 = fs_list_count();
+    iterate i up_to 1024 carrying bad: bool = false {
+        if bad || i >= count { return bad; }
+        let name: [byte; up_to 64] = fs_entry_name_at(i);
+        next bad = is_forbidden_entry(name);
+    }
+    return bad;
+}
+
+fn invoke(program: [byte; up_to 1024], cwd: [byte; up_to 1024], args: [[byte; up_to 1024]; up_to 256]) -> (result: ProcessCapture)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    let request: ProcessRequest = ProcessRequest {
+        program: program,
+        current_dir: cwd,
+        argv: args,
+        argv_count: args.len,
+        environment: [],
+        environment_count: 0,
+        resources: ProcessResourceEnvelope {
+            memory_high_bytes: 0,
+            memory_max_bytes: 0,
+            swap_max_bytes: 0,
+            has_swap_max: false,
+            process_max: 0
+        },
+        stdin: [],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 4194304,
+        stderr_limit: 4096,
+        deadline_ms: 120000
+    };
+    return process_run(request);
+}
+
+fn ran(r: ProcessCapture) -> (result: bool) {
+    return r.has_exit_code && r.exit_code == 0 && !r.timed_out && !r.stderr_truncated && !r.stdout_truncated;
+}
+
+fn expected_verify_line(pin: StdlibPin) -> (result: [byte; up_to 4096]) {
+    let w0: pw.PagedWriter = pw.append_bytes(pw.open(), [118, 101, 114, 105, 102, 105, 101, 100, 32]);
+    let w1: pw.PagedWriter = pw.put_u64(w0, pin.module_count);
+    let w2: pw.PagedWriter = pw.append_bytes(w1, [32, 109, 111, 100, 117, 108, 101, 115, 32, 97, 115, 32]);
+    let bid: [byte; up_to 4096] = pin.bundle_identity;
+    let w3: pw.PagedWriter = pw.append_line(w2, bid);
+    let pages: [[byte; up_to 4096]; up_to 1024] = pw.finish(w3);
+    return select(pages.len > 0, pages[0], []);
+}
+
+fn verify_modules_provenance(mods: [CapModule; up_to 128], expected_count: u64) -> (result: bool) {
+    if mods.len != expected_count || mods.len == 0 {
+        return false;
+    }
+    iterate i over mods carrying ok: bool = true {
+        if !ok { return false; }
+        let m: CapModule = mods[i];
+        let p_ok: bool = m.path.len >= 20 && m.path[0..20] == [109, 110, 99, 115, 45, 115, 116, 100, 108, 105, 98, 58, 108, 105, 98, 114, 97, 114, 121, 47];
+        let id_ok: bool = m.source_identity.len == 71 && m.source_identity[0..7] == [115, 104, 97, 50, 53, 54, 58];
+        let inv_ok: bool = m.inventory_identity.len > 0 && m.module.len > 0 && m.profile.len > 0;
+        next ok = p_ok && id_ok && inv_ok;
+    }
+    return ok;
+}
+
+fn find_provided_profile(provides: [ProvideContract; up_to 32]) -> (result: [byte; up_to 64]) {
+    iterate i over provides carrying ver: [byte; up_to 64] = [] {
+        if ver.len > 0 { return ver; }
+        let matched: bool = provides[i].contract == [115, 111, 117, 114, 99, 101, 45, 112, 114, 111, 102, 105, 108, 101];
+        next ver = select(matched, provides[i].version, ver);
+    }
+    return ver;
+}
+
+fn provides_legacy_stdlib(provides: [ProvideContract; up_to 32]) -> (result: bool) {
+    iterate i over provides carrying found: bool = false {
+        if found { return true; }
+        next found = provides[i].contract == [99, 111, 114, 101, 45, 115, 116, 97, 110, 100, 97, 114, 100, 45, 108, 105, 98, 114, 97, 114, 121];
+    }
+    return found;
+}
+
+fn consumes_stdlib_bundle(consumes: [ConsumeContract; up_to 32]) -> (result: bool) {
+    iterate i over consumes carrying found: bool = false {
+        if found { return true; }
+        next found = consumes[i].contract == [109, 110, 99, 115, 45, 115, 116, 100, 108, 105, 98, 46, 115, 116, 100, 108, 105, 98, 45, 98, 117, 110, 100, 108, 101];
+    }
+    return found;
+}
+
+fn main(ctx: ApplicationContext) -> (result: ApplicationExit)
+    capability compiler
+    effect process_run authorized_by compiler
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    capability repo
+    effect fs_list authorized_by repo
+{
+    if ctx.argv_count != ctx.argv.len || ctx.argv.len < 2 {
+        return app.failure([117, 115, 97, 103, 101, 58, 32, 99, 104, 101, 99, 107, 32, 60, 99, 111, 109, 112, 105, 108, 101, 114, 45, 98, 105, 110, 62, 32, 60, 115, 116, 100, 108, 105, 98, 45, 98, 117, 110, 100, 108, 101, 62], 2);
+    }
+    let compiler_bin: [byte; up_to 1024] = ctx.argv[0];
+    let bundle_path: [byte; up_to 1024] = ctx.argv[1];
+    if compiler_bin.len == 0 || compiler_bin == [117, 110, 115, 101, 116] {
+        return app.failure([77, 78, 67, 83, 95, 66, 73, 78, 32, 105, 115, 32, 114, 101, 113, 117, 105, 114, 101, 100], 2);
+    }
+    if bundle_path.len == 0 || bundle_path == [117, 110, 115, 101, 116] {
+        return app.failure([77, 78, 67, 83, 95, 83, 84, 68, 76, 73, 66, 95, 66, 85, 78, 68, 76, 69, 32, 105, 115, 32, 114, 101, 113, 117, 105, 114, 101, 100], 2);
+    }
+
+    // 1. Regression guard: no compiler workspace, no duplicate library/, no legacy Python/Rust host code
+    if has_forbidden_root_entry() {
+        return app.failure([102, 111, 114, 98, 105, 100, 100, 101, 110, 32, 108, 101, 103, 97, 99, 121, 32, 104, 111, 115, 116, 32, 99, 111, 100, 101, 32, 111, 114, 32, 100, 117, 112, 108, 105, 99, 97, 116, 101, 32, 108, 105, 98, 114, 97, 114, 121, 47, 32, 116, 114, 101, 101, 32, 112, 114, 101, 115, 101, 110, 116], 1);
+    }
+
+    // 2. Verify stdlib pin and live MNCS_STDLIB_BUNDLE via compiler bundle verify
+    let pin: StdlibPin = structured_read([46, 109, 110, 99, 115, 47, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 46, 106, 115, 111, 110], [109, 110, 99, 115, 46, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 47, 49]);
+    if pin.schema_version != [109, 110, 99, 115, 46, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 47, 49] || pin.repository != [109, 110, 99, 115, 45, 115, 116, 100, 108, 105, 98] || pin.module_count == 0 {
+        return app.failure([105, 110, 118, 97, 108, 105, 100, 32, 46, 109, 110, 99, 115, 47, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 46, 106, 115, 111, 110], 1);
+    }
+    let verified: ProcessCapture = invoke(compiler_bin, ctx.current_dir, [[98, 117, 110, 100, 108, 101], [118, 101, 114, 105, 102, 121], bundle_path]);
+    if !ran(verified) {
+        return app.failure([99, 111, 110, 102, 105, 103, 117, 114, 101, 100, 32, 77, 78, 67, 83, 95, 83, 84, 68, 76, 73, 66, 95, 66, 85, 78, 68, 76, 69, 32, 102, 97, 105, 108, 101, 100, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110], 1);
+    }
+    if verified.stderr.len == 0 {
+        return app.failure([99, 111, 110, 102, 105, 103, 117, 114, 101, 100, 32, 77, 78, 67, 83, 95, 83, 84, 68, 76, 73, 66, 95, 66, 85, 78, 68, 76, 69, 32, 102, 97, 105, 108, 101, 100, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110], 1);
+    }
+    let expected_out: [byte; up_to 4096] = expected_verify_line(pin);
+    if verified.stderr[0] != expected_out {
+        return app.failure([99, 111, 110, 102, 105, 103, 117, 114, 101, 100, 32, 77, 78, 67, 83, 95, 83, 84, 68, 76, 73, 66, 95, 66, 85, 78, 68, 76, 69, 32, 105, 100, 101, 110, 116, 105, 116, 121, 32, 111, 114, 32, 109, 111, 100, 117, 108, 101, 32, 99, 111, 117, 110, 116, 32, 109, 105, 115, 109, 97, 116, 99, 104, 101, 115, 32, 46, 109, 110, 99, 115, 47, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 46, 106, 115, 111, 110], 1);
+    }
+
+    // 3. Verify project contracts (no core-standard-library provider, consumes mncs-stdlib.stdlib-bundle)
+    let proj: ProjectManifest = structured_read([46, 109, 110, 99, 115, 47, 112, 114, 111, 106, 101, 99, 116, 46, 106, 115, 111, 110], [109, 110, 99, 115, 45, 102, 97, 109, 105, 108, 121, 46, 114, 101, 112, 111, 115, 105, 116, 111, 114, 121, 45, 109, 97, 110, 105, 102, 101, 115, 116, 47, 118, 48, 97, 108, 112, 104, 97, 49]);
+    if provides_legacy_stdlib(proj.contracts.provides) {
+        return app.failure([46, 109, 110, 99, 115, 47, 112, 114, 111, 106, 101, 99, 116, 46, 106, 115, 111, 110, 32, 115, 116, 105, 108, 108, 32, 99, 108, 97, 105, 109, 115, 32, 99, 111, 114, 101, 45, 115, 116, 97, 110, 100, 97, 114, 100, 45, 108, 105, 98, 114, 97, 114, 121, 32, 112, 114, 111, 118, 105, 100, 101, 114], 1);
+    }
+    if !consumes_stdlib_bundle(proj.contracts.consumes) {
+        return app.failure([46, 109, 110, 99, 115, 47, 112, 114, 111, 106, 101, 99, 116, 46, 106, 115, 111, 110, 32, 109, 117, 115, 116, 32, 100, 101, 99, 108, 97, 114, 101, 32, 100, 101, 112, 101, 110, 100, 101, 110, 99, 121, 32, 111, 110, 32, 109, 110, 99, 115, 45, 115, 116, 100, 108, 105, 98, 46, 115, 116, 100, 108, 105, 98, 45, 98, 117, 110, 100, 108, 101], 1);
+    }
+    let proj_profile: [byte; up_to 64] = find_provided_profile(proj.contracts.provides);
+
+    // 4. Verify capability index and delta history linkage
+    let idx: CapIndex = structured_read([100, 111, 99, 115, 47, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 46, 106, 115, 111, 110], [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 47, 49]);
+    if idx.schema_version != [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 47, 49] {
+        return app.failure([105, 110, 118, 97, 108, 105, 100, 32, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 115, 99, 104, 101, 109, 97], 1);
+    }
+    if idx.stdlib_bundle_identity != pin.bundle_identity {
+        return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 115, 116, 100, 108, 105, 98, 95, 98, 117, 110, 100, 108, 101, 95, 105, 100, 101, 110, 116, 105, 116, 121, 32, 109, 105, 115, 109, 97, 116, 99, 104, 101, 115, 32, 46, 109, 110, 99, 115, 47, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 46, 106, 115, 111, 110], 1);
+    }
+    if idx.profiles.len == 0 {
+        return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 104, 97, 115, 32, 110, 111, 32, 112, 114, 111, 102, 105, 108, 101, 115], 1);
+    }
+    let latest_profile: [byte; up_to 32] = idx.profiles[idx.profiles.len - 1].version;
+    let idx_profile_wide: [byte; up_to 64] = idx.current_profile;
+    if proj_profile != idx_profile_wide || latest_profile != idx.current_profile {
+        return app.failure([115, 111, 117, 114, 99, 101, 32, 112, 114, 111, 102, 105, 108, 101, 32, 100, 101, 99, 108, 97, 114, 97, 116, 105, 111, 110, 115, 32, 100, 105, 115, 97, 103, 114, 101, 101], 1);
+    }
+    if idx.compiler_inventory.schema_version != [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 105, 110, 118, 101, 110, 116, 111, 114, 121, 47, 49]
+        || idx.compiler_inventory_identity != idx.compiler_inventory.inventory_identity
+    {
+        return app.failure([99, 111, 109, 112, 105, 108, 101, 114, 32, 105, 110, 118, 101, 110, 116, 111, 114, 121, 32, 105, 100, 101, 110, 116, 105, 116, 121, 32, 108, 105, 110, 107, 97, 103, 101, 32, 98, 114, 111, 107, 101, 110], 1);
+    }
+    if !verify_modules_provenance(idx.library_modules, pin.module_count) {
+        return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 108, 105, 98, 114, 97, 114, 121, 95, 109, 111, 100, 117, 108, 101, 115, 32, 115, 116, 97, 108, 101, 32, 111, 114, 32, 109, 105, 115, 115, 105, 110, 103, 32, 109, 110, 99, 115, 45, 115, 116, 100, 108, 105, 98, 32, 112, 114, 111, 118, 101, 110, 97, 110, 99, 101], 1);
+    }
+    if idx.examples.len == 0 {
+        return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 104, 97, 115, 32, 110, 111, 32, 99, 97, 110, 111, 110, 105, 99, 97, 108, 32, 101, 120, 97, 109, 112, 108, 101, 115], 1);
+    }
+
+    let deltas: DeltaHistory = structured_read([100, 111, 99, 115, 47, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 46, 106, 115, 111, 110], [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 47, 49]);
+    if deltas.schema_version != [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 47, 49] || deltas.deltas.len > deltas.retention {
+        return app.failure([105, 110, 118, 97, 108, 105, 100, 32, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 100, 101, 108, 116, 97, 32, 104, 105, 115, 116, 111, 114, 121], 1);
+    }
+    if deltas.deltas.len > 0 {
+        let last: DeltaEntry = deltas.deltas[deltas.deltas.len - 1];
+        if last.current_content_identity != idx.content_identity {
+            return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 100, 101, 108, 116, 97, 32, 104, 105, 115, 116, 111, 114, 121, 32, 108, 105, 110, 107, 97, 103, 101, 32, 98, 114, 111, 107, 101, 110], 1);
+        }
+    }
+
+    let w0: pw.PagedWriter = pw.append_bytes(pw.open(), [86, 101, 114, 105, 102, 105, 101, 100, 32]);
+    let w1: pw.PagedWriter = pw.put_u64(w0, idx.profiles.len);
+    let w2: pw.PagedWriter = pw.append_bytes(w1, [32, 112, 114, 111, 102, 105, 108, 101, 115, 44, 32]);
+    let w3: pw.PagedWriter = pw.put_u64(w2, idx.library_modules.len);
+    let w4: pw.PagedWriter = pw.append_bytes(w3, [32, 115, 116, 100, 108, 105, 98, 32, 109, 111, 100, 117, 108, 101, 115, 32, 97, 110, 100, 32]);
+    let w5: pw.PagedWriter = pw.put_u64(w4, idx.examples.len);
+    let w6: pw.PagedWriter = pw.append_bytes(w5, [32, 101, 120, 97, 109, 112, 108, 101, 115]);
+    let pages: [[byte; up_to 4096]; up_to 1024] = pw.finish(w6);
+    let first: [byte; up_to 4096] = select(pages.len > 0, pages[0], []);
+    let out_len: u64 = select(first.len <= 1024, first.len, 1024);
+    let msg: [byte; up_to 1024] = first[0..out_len];
+    return app.success(msg);
+}

@@ -13,20 +13,22 @@ before repository-wide search. The packet is a projection; this repository
 remains the authority for language semantics and capability content.
 
 New implementation code is written in MNCS source (`.mncs`) wherever
-technically possible: `library/` for reusable capability, `examples/` for
-probes and conformance programs, `pressure/`-style experiment corpora where
-the workflow calls for them. Do not escape to a host language (Rust included)
-merely because MNCS lacks a capability; that lack is a language-pressure
-event (section 3). Compiler, runtime, bootstrap and compatibility work belongs in
+technically possible: `tools/` for native repository tooling, `examples/` for
+probes and conformance programs, `tests/` for first-class test suites. Do not
+escape to a host language (Python or Rust included) merely because MNCS lacks a
+capability; that lack is a language-pressure event (section 3). The canonical
+standard library lives exclusively in `mncs-stdlib` and is resolved via the
+pinned `MNCS_STDLIB_BUNDLE` (`.mncs/stdlib-pin.json`); never reintroduce a local
+`library/` tree. Compiler, runtime, bootstrap and compatibility work belongs in
 `mncs-compiler`. Keep this repository free of a local compiler workspace.
 
-## 2. Prefer stdlib over repository-local substitutes
+## 2. Prefer canonical mncs-stdlib over repository-local substitutes
 
-Before adding a helper, check `library/std/` and `library/core/`. If the
-primitive belongs in the standard library, add it there with backend and
-conformance coverage rather than duplicating it at a call site. Coherent,
-reusable, machine-native abstractions only; do not inflate stdlib with
-one-off conveniences.
+Before adding a helper, check `mncs-stdlib` (`bin/mncs-stdlib manifest` and
+`mncs-stdlib/library/README.md`). If the primitive belongs in the standard
+library, add it in `mncs-stdlib` with backend and conformance coverage rather
+than duplicating it at a call site. Coherent, reusable, machine-native
+abstractions only; do not inflate stdlib with one-off conveniences.
 
 ## 3. Missing capability becomes a capability-gap artifact, never a workaround
 

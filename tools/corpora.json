@@ -1,0 +1,16 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "language.corpora",
+  "source": "corpora.mncs",
+  "module": "language.corpora",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "."
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "journal",
+    "records"
+  ]
+}

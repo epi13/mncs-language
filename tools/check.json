@@ -1,0 +1,17 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "language.check",
+  "source": "check.mncs",
+  "module": "language.check",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "."
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "compiler",
+    "records",
+    "repo"
+  ]
+}

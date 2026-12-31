@@ -1,0 +1,333 @@
+mncs 0.19;
+
+// Native RFC conformance ledger documentation generator.
+// Replaces scripts/gen_rfc_ledger_docs.py.
+// Reads rfcs/conformance-ledger.json via structured_read and renders
+// docs/rfc-conformance.md to PagedApplicationExit stdout.
+module language.rfc_docs;
+
+use mncs.std.application.v1 as app;
+use language.paged_writer as pw;
+
+record PagedApplicationExit {
+    stdout: [[byte; up_to 4096]; up_to 1024],
+    stderr: [byte; up_to 1024],
+    exit_code: i64
+}
+
+record Criterion {
+    id: [byte; up_to 64],
+    text: [byte; up_to 256],
+    state: [byte; up_to 32],
+    evidence: [[byte; up_to 256]; up_to 16]
+}
+
+record LedgerEntry {
+    number: [byte; up_to 16],
+    title: [byte; up_to 256],
+    design_status: [byte; up_to 32],
+    implementation_status: [byte; up_to 64],
+    implementation_scope: [byte; up_to 1024],
+    normativity: [byte; up_to 64],
+    evidence_confidence: [byte; up_to 64],
+    profiles: [[byte; up_to 64]; up_to 16],
+    stdlib: [[byte; up_to 128]; up_to 16],
+    stages: [[byte; up_to 64]; up_to 16],
+    dependencies: [[byte; up_to 32]; up_to 16],
+    dependents: [[byte; up_to 32]; up_to 16],
+    tests: [[byte; up_to 256]; up_to 16],
+    acceptance_criteria: [Criterion; up_to 32],
+    gaps: [[byte; up_to 512]; up_to 16],
+    pressure_sources: [[byte; up_to 128]; up_to 16],
+    notes: [byte; up_to 1024]
+}
+
+record Ledger {
+    schema_version: [byte; up_to 32],
+    revision: [byte; up_to 64],
+    entries: [LedgerEntry; up_to 128]
+}
+
+record Counts {
+    satisfied: u64,
+    partial: u64,
+    unsatisfied: u64
+}
+
+fn count_criteria(entries: [LedgerEntry; up_to 128]) -> (result: Counts) {
+    iterate i over entries carrying acc: Counts = Counts { satisfied: 0, partial: 0, unsatisfied: 0 } {
+        let crits: [Criterion; up_to 32] = entries[i].acceptance_criteria;
+        iterate j over crits carrying sub: Counts = acc {
+            let st: [byte; up_to 32] = crits[j].state;
+            let is_sat: bool = st == [115, 97, 116, 105, 115, 102, 105, 101, 100];
+            let is_par: bool = st == [112, 97, 114, 116, 105, 97, 108];
+            let is_uns: bool = st == [117, 110, 115, 97, 116, 105, 115, 102, 105, 101, 100];
+            next sub = Counts {
+                satisfied: sub.satisfied + select(is_sat, 1, 0),
+                partial: sub.partial + select(is_par, 1, 0),
+                unsatisfied: sub.unsatisfied + select(is_uns, 1, 0)
+            };
+        }
+        next acc = sub;
+    }
+    return acc;
+}
+
+fn append_csv64(w: pw.PagedWriter, items: [[byte; up_to 64]; up_to 16]) -> (result: pw.PagedWriter) {
+    iterate i over items carrying cur: pw.PagedWriter = w {
+        let with_sep: pw.PagedWriter = select(i > 0, pw.append_bytes(cur, [44, 32]), cur);
+        let item: [byte; up_to 4096] = items[i];
+        next cur = pw.append_bytes(with_sep, item);
+    }
+    return cur;
+}
+
+fn append_csv128(w: pw.PagedWriter, items: [[byte; up_to 128]; up_to 16]) -> (result: pw.PagedWriter) {
+    iterate i over items carrying cur: pw.PagedWriter = w {
+        let with_sep: pw.PagedWriter = select(i > 0, pw.append_bytes(cur, [44, 32]), cur);
+        let item: [byte; up_to 4096] = items[i];
+        next cur = pw.append_bytes(with_sep, item);
+    }
+    return cur;
+}
+
+fn append_rfc_refs(w: pw.PagedWriter, items: [[byte; up_to 32]; up_to 16]) -> (result: pw.PagedWriter) {
+    iterate i over items carrying cur: pw.PagedWriter = w {
+        let with_sep: pw.PagedWriter = select(i > 0, pw.append_bytes(cur, [44, 32]), cur);
+        let with_pfx: pw.PagedWriter = pw.append_bytes(with_sep, [82, 70, 67, 32]);
+        let item: [byte; up_to 4096] = items[i];
+        next cur = pw.append_bytes(with_pfx, item);
+    }
+    return cur;
+}
+
+fn append_backtick_csv(w: pw.PagedWriter, items: [[byte; up_to 256]; up_to 16]) -> (result: pw.PagedWriter) {
+    iterate i over items carrying cur: pw.PagedWriter = w {
+        let with_sep: pw.PagedWriter = select(i > 0, pw.append_bytes(cur, [44, 32]), cur);
+        let with_open: pw.PagedWriter = pw.put_byte(with_sep, 96);
+        let item: [byte; up_to 4096] = items[i];
+        let with_item: pw.PagedWriter = pw.append_bytes(with_open, item);
+        next cur = pw.put_byte(with_item, 96);
+    }
+    return cur;
+}
+
+fn write_criterion(w: pw.PagedWriter, c: Criterion) -> (result: pw.PagedWriter) {
+    let is_sat: bool = c.state == [115, 97, 116, 105, 115, 102, 105, 101, 100];
+    let is_par: bool = c.state == [112, 97, 114, 116, 105, 97, 108];
+    let mark: [byte; 3] = select(is_sat, [91, 120, 93], select(is_par, [91, 126, 93], [91, 32, 93]));
+    let w1: pw.PagedWriter = pw.append_bytes(w, [32, 32, 45, 32]);
+    let w2: pw.PagedWriter = pw.append_bytes(w1, mark);
+    let w3: pw.PagedWriter = pw.put_byte(w2, 32);
+    let cid: [byte; up_to 4096] = c.id;
+    let w4: pw.PagedWriter = pw.append_bytes(w3, cid);
+    let w5: pw.PagedWriter = pw.append_bytes(w4, [58, 32]);
+    let ctext: [byte; up_to 4096] = c.text;
+    let w6: pw.PagedWriter = pw.append_bytes(w5, ctext);
+    if c.evidence.len == 0 {
+        return pw.put_byte(w6, 10);
+    }
+    // " — evidence: " (UTF-8 em-dash: 226, 128, 148)
+    let w7: pw.PagedWriter = pw.append_bytes(w6, [32, 226, 128, 148, 32, 101, 118, 105, 100, 101, 110, 99, 101, 58, 32]);
+    let w8: pw.PagedWriter = append_backtick_csv(w7, c.evidence);
+    return pw.put_byte(w8, 10);
+}
+
+fn write_entry(w: pw.PagedWriter, e: LedgerEntry) -> (result: pw.PagedWriter) {
+    // "### RFC " + number + " — " + title + "\n\n"
+    let w1: pw.PagedWriter = pw.append_bytes(w, [35, 35, 35, 32, 82, 70, 67, 32]);
+    let num: [byte; up_to 4096] = e.number;
+    let w2: pw.PagedWriter = pw.append_bytes(w1, num);
+    let w3: pw.PagedWriter = pw.append_bytes(w2, [32, 226, 128, 148, 32]);
+    let title: [byte; up_to 4096] = e.title;
+    let w4: pw.PagedWriter = pw.append_line(w3, title);
+    let w5: pw.PagedWriter = pw.put_byte(w4, 10);
+
+    // "- Design: **<design>**; implementation: **<impl>** (<norm>; confidence <conf>)."
+    let w6: pw.PagedWriter = pw.append_bytes(w5, [45, 32, 68, 101, 115, 105, 103, 110, 58, 32, 42, 42]);
+    let ds: [byte; up_to 4096] = e.design_status;
+    let w7: pw.PagedWriter = pw.append_bytes(w6, ds);
+    let w8: pw.PagedWriter = pw.append_bytes(w7, [42, 42, 59, 32, 105, 109, 112, 108, 101, 109, 101, 110, 116, 97, 116, 105, 111, 110, 58, 32, 42, 42]);
+    let ims: [byte; up_to 4096] = e.implementation_status;
+    let w9: pw.PagedWriter = pw.append_bytes(w8, ims);
+    let w10: pw.PagedWriter = pw.append_bytes(w9, [42, 42, 32, 40]);
+    let norm: [byte; up_to 4096] = e.normativity;
+    let w11: pw.PagedWriter = pw.append_bytes(w10, norm);
+    let w12: pw.PagedWriter = pw.append_bytes(w11, [59, 32, 99, 111, 110, 102, 105, 100, 101, 110, 99, 101, 32]);
+    let conf: [byte; up_to 4096] = e.evidence_confidence;
+    let w13: pw.PagedWriter = pw.append_bytes(w12, conf);
+    let w14: pw.PagedWriter = pw.append_line(w13, [41, 46]);
+
+    // "- Scope: <scope>"
+    let w15: pw.PagedWriter = pw.append_bytes(w14, [45, 32, 83, 99, 111, 112, 101, 58, 32]);
+    let scope: [byte; up_to 4096] = e.implementation_scope;
+    let w16: pw.PagedWriter = pw.append_line(w15, scope);
+
+    // Optional lines: Profiles, Stdlib, Stages, Depends on, Required by, Tests
+    let w17: pw.PagedWriter = select(
+        e.profiles.len > 0,
+        pw.append_line(append_csv64(pw.append_bytes(w16, [45, 32, 80, 114, 111, 102, 105, 108, 101, 115, 58, 32]), e.profiles), [46]),
+        w16
+    );
+    let w18: pw.PagedWriter = select(
+        e.stdlib.len > 0,
+        pw.append_line(append_csv128(pw.append_bytes(w17, [45, 32, 83, 116, 100, 108, 105, 98, 58, 32]), e.stdlib), [46]),
+        w17
+    );
+    let w19: pw.PagedWriter = select(
+        e.stages.len > 0,
+        pw.append_line(append_csv64(pw.append_bytes(w18, [45, 32, 83, 116, 97, 103, 101, 115, 58, 32]), e.stages), [46]),
+        w18
+    );
+    let w20: pw.PagedWriter = select(
+        e.dependencies.len > 0,
+        pw.append_line(append_rfc_refs(pw.append_bytes(w19, [45, 32, 68, 101, 112, 101, 110, 100, 115, 32, 111, 110, 58, 32]), e.dependencies), [46]),
+        w19
+    );
+    let w21: pw.PagedWriter = select(
+        e.dependents.len > 0,
+        pw.append_line(append_rfc_refs(pw.append_bytes(w20, [45, 32, 82, 101, 113, 117, 105, 114, 101, 100, 32, 98, 121, 58, 32]), e.dependents), [46]),
+        w20
+    );
+    let w22: pw.PagedWriter = select(
+        e.tests.len > 0,
+        pw.append_line(append_backtick_csv(pw.append_bytes(w21, [45, 32, 84, 101, 115, 116, 115, 58, 32]), e.tests), [46]),
+        w21
+    );
+
+    // "- Acceptance criteria:"
+    let w23: pw.PagedWriter = pw.append_line(w22, [45, 32, 65, 99, 99, 101, 112, 116, 97, 110, 99, 101, 32, 99, 114, 105, 116, 101, 114, 105, 97, 58]);
+    iterate i over e.acceptance_criteria carrying wc: pw.PagedWriter = w23 {
+        next wc = write_criterion(wc, e.acceptance_criteria[i]);
+    }
+
+    // Known gaps
+    let w24: pw.PagedWriter = select(
+        e.gaps.len > 0,
+        pw.append_line(wc, [45, 32, 75, 110, 111, 119, 110, 32, 103, 97, 112, 115, 58]),
+        wc
+    );
+    iterate j over e.gaps carrying wg: pw.PagedWriter = w24 {
+        let g: [byte; up_to 4096] = e.gaps[j];
+        next wg = pw.append_line(pw.append_bytes(wg, [32, 32, 45, 32]), g);
+    }
+
+    // Pressure sources
+    let w25: pw.PagedWriter = select(
+        e.pressure_sources.len > 0,
+        pw.append_line(append_csv128(pw.append_bytes(wg, [45, 32, 80, 114, 101, 115, 115, 117, 114, 101, 32, 115, 111, 117, 114, 99, 101, 115, 58, 32]), e.pressure_sources), [46]),
+        wg
+    );
+
+    // Notes
+    let note: [byte; up_to 4096] = e.notes;
+    let w26: pw.PagedWriter = select(
+        e.notes.len > 0,
+        pw.append_line(pw.append_bytes(w25, [45, 32, 78, 111, 116, 101, 58, 32]), note),
+        w25
+    );
+    return pw.put_byte(w26, 10);
+}
+
+fn render(ledger: Ledger) -> (result: pw.PagedWriter) {
+    let counts: Counts = count_criteria(ledger.entries);
+    let w0: pw.PagedWriter = pw.open();
+    // "# RFC Conformance\n\n"
+    let w1: pw.PagedWriter = pw.append_line(w0, [35, 32, 82, 70, 67, 32, 67, 111, 110, 102, 111, 114, 109, 97, 110, 99, 101]);
+    let w2: pw.PagedWriter = pw.put_byte(w1, 10);
+    // "> Generated from `rfcs/conformance-ledger.json` by"
+    let w3: pw.PagedWriter = pw.append_line(w2, [62, 32, 71, 101, 110, 101, 114, 97, 116, 101, 100, 32, 102, 114, 111, 109, 32, 96, 114, 102, 99, 115, 47, 99, 111, 110, 102, 111, 114, 109, 97, 110, 99, 101, 45, 108, 101, 100, 103, 101, 114, 46, 106, 115, 111, 110, 96, 32, 98, 121]);
+    // "> `bin/mncs-language rfc-docs`. Do not edit by hand."
+    let w4: pw.PagedWriter = pw.append_line(w3, [62, 32, 96, 98, 105, 110, 47, 109, 110, 99, 115, 45, 108, 97, 110, 103, 117, 97, 103, 101, 32, 114, 102, 99, 45, 100, 111, 99, 115, 96, 46, 32, 68, 111, 32, 110, 111, 116, 32, 101, 100, 105, 116, 32, 98, 121, 32, 104, 97, 110, 100, 46]);
+    let w5: pw.PagedWriter = pw.put_byte(w4, 10);
+
+    // "Ledger revision `<rev>` covering <total> RFCs: <sat> satisfied, <par> partially satisfied, <uns> unsatisfied criteria."
+    let w6: pw.PagedWriter = pw.append_bytes(w5, [76, 101, 100, 103, 101, 114, 32, 114, 101, 118, 105, 115, 105, 111, 110, 32, 96]);
+    let rev: [byte; up_to 4096] = ledger.revision;
+    let w7: pw.PagedWriter = pw.append_bytes(w6, rev);
+    let w8: pw.PagedWriter = pw.append_bytes(w7, [96, 32, 99, 111, 118, 101, 114, 105, 110, 103, 32]);
+    let w9: pw.PagedWriter = pw.put_u64(w8, ledger.entries.len);
+    let w10: pw.PagedWriter = pw.append_bytes(w9, [32, 82, 70, 67, 115, 58, 32]);
+    let w11: pw.PagedWriter = pw.put_u64(w10, counts.satisfied);
+    let w12: pw.PagedWriter = pw.append_bytes(w11, [32, 115, 97, 116, 105, 115, 102, 105, 101, 100, 44, 32]);
+    let w13: pw.PagedWriter = pw.put_u64(w12, counts.partial);
+    let w14: pw.PagedWriter = pw.append_bytes(w13, [32, 112, 97, 114, 116, 105, 97, 108, 108, 121, 32, 115, 97, 116, 105, 115, 102, 105, 101, 100, 44, 32]);
+    let w15: pw.PagedWriter = pw.put_u64(w14, counts.unsatisfied);
+    let w16: pw.PagedWriter = pw.append_line(w15, [32, 117, 110, 115, 97, 116, 105, 115, 102, 105, 101, 100, 32, 99, 114, 105, 116, 101, 114, 105, 97, 46]);
+    let w17: pw.PagedWriter = pw.put_byte(w16, 10);
+
+    // "## Reading this document\n\n..."
+    let w18: pw.PagedWriter = pw.append_line(w17, [35, 35, 32, 82, 101, 97, 100, 105, 110, 103, 32, 116, 104, 105, 115, 32, 100, 111, 99, 117, 109, 101, 110, 116]);
+    let w19: pw.PagedWriter = pw.put_byte(w18, 10);
+    let w20: pw.PagedWriter = pw.append_line(w19, [45, 32, 42, 42, 68, 101, 115, 105, 103, 110, 32, 115, 116, 97, 116, 117, 115, 42, 42, 32, 40, 96, 68, 82, 65, 70, 84, 96, 44, 32, 96, 80, 82, 79, 80, 79, 83, 69, 68, 96, 44, 32, 96, 65, 67, 67, 69, 80, 84, 69, 68, 96, 44, 32, 96, 83, 84, 65, 66, 76, 69, 96, 44, 32, 96, 83, 85, 80, 69, 82, 83, 69, 68, 69, 68, 96, 41]);
+    let w21: pw.PagedWriter = pw.append_line(w20, [32, 32, 116, 114, 97, 99, 107, 115, 32, 116, 104, 101, 32, 109, 97, 116, 117, 114, 105, 116, 121, 32, 111, 102, 32, 116, 104, 101, 32, 82, 70, 67, 32, 116, 101, 120, 116, 46]);
+    let w22: pw.PagedWriter = pw.append_line(w21, [45, 32, 42, 42, 73, 109, 112, 108, 101, 109, 101, 110, 116, 97, 116, 105, 111, 110, 32, 115, 116, 97, 116, 117, 115, 42, 42, 32, 40, 96, 78, 79, 78, 69, 96, 44, 32, 96, 83, 85, 66, 83, 84, 82, 65, 84, 69, 96, 44, 32, 96, 80, 65, 82, 84, 73, 65, 76, 96, 44]);
+    let w23: pw.PagedWriter = pw.append_line(w22, [32, 32, 96, 66, 79, 85, 78, 68, 69, 68, 95, 73, 77, 80, 76, 69, 77, 69, 78, 84, 65, 84, 73, 79, 78, 96, 44, 32, 96, 73, 77, 80, 76, 69, 77, 69, 78, 84, 69, 68, 95, 69, 88, 80, 69, 82, 73, 77, 69, 78, 84, 65, 76, 76, 89, 96, 44, 32, 96, 73, 77, 80, 76, 69, 77, 69, 78, 84, 69, 68, 96, 41]);
+    let w24: pw.PagedWriter = pw.append_line(w23, [32, 32, 116, 114, 97, 99, 107, 115, 32, 119, 104, 97, 116, 32, 116, 104, 101, 32, 114, 101, 112, 111, 115, 105, 116, 111, 114, 121, 32, 99, 97, 110, 32, 97, 99, 116, 117, 97, 108, 108, 121, 32, 100, 111, 44, 32, 119, 105, 116, 104, 32, 101, 118, 105, 100, 101, 110, 99, 101, 32, 112, 101, 114, 32, 99, 114, 105, 116, 101, 114, 105, 111, 110, 46]);
+    let w25: pw.PagedWriter = pw.append_line(w24, [45, 32, 84, 104, 101, 32, 116, 119, 111, 32, 97, 120, 101, 115, 32, 110, 101, 118, 101, 114, 32, 99, 111, 108, 108, 97, 112, 115, 101, 58, 32, 97, 32, 96, 68, 82, 65, 70, 84, 96, 32, 100, 101, 115, 105, 103, 110, 32, 99, 97, 110, 32, 104, 97, 118, 101, 32, 97, 32, 98, 111, 117, 110, 100, 101, 100]);
+    let w26: pw.PagedWriter = pw.append_line(w25, [32, 32, 105, 109, 112, 108, 101, 109, 101, 110, 116, 97, 116, 105, 111, 110, 44, 32, 97, 110, 100, 32, 97, 110, 32, 96, 65, 67, 67, 69, 80, 84, 69, 68, 96, 32, 100, 101, 115, 105, 103, 110, 32, 99, 97, 110, 32, 114, 101, 109, 97, 105, 110, 32, 117, 110, 105, 109, 112, 108, 101, 109, 101, 110, 116, 101, 100, 46]);
+    let w27: pw.PagedWriter = pw.put_byte(w26, 10);
+
+    // "## Status overview\n\n| RFC | Title | Design | Implementation |\n| --- | ----- | ------ | -------------- |\n"
+    let w28: pw.PagedWriter = pw.append_line(w27, [35, 35, 32, 83, 116, 97, 116, 117, 115, 32, 111, 118, 101, 114, 118, 105, 101, 119]);
+    let w29: pw.PagedWriter = pw.put_byte(w28, 10);
+    let w30: pw.PagedWriter = pw.append_line(w29, [124, 32, 82, 70, 67, 32, 124, 32, 84, 105, 116, 108, 101, 32, 124, 32, 68, 101, 115, 105, 103, 110, 32, 124, 32, 73, 109, 112, 108, 101, 109, 101, 110, 116, 97, 116, 105, 111, 110, 32, 124]);
+    let w31: pw.PagedWriter = pw.append_line(w30, [124, 32, 45, 45, 45, 32, 124, 32, 45, 45, 45, 45, 45, 32, 124, 32, 45, 45, 45, 45, 45, 45, 32, 124, 32, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 32, 124]);
+
+    iterate i over ledger.entries carrying wt: pw.PagedWriter = w31 {
+        let e: LedgerEntry = ledger.entries[i];
+        let num: [byte; up_to 4096] = e.number;
+        let title: [byte; up_to 4096] = e.title;
+        let ds: [byte; up_to 4096] = e.design_status;
+        let ims: [byte; up_to 4096] = e.implementation_status;
+        let r1: pw.PagedWriter = pw.append_bytes(wt, [124, 32]);
+        let r2: pw.PagedWriter = pw.append_bytes(r1, num);
+        let r3: pw.PagedWriter = pw.append_bytes(r2, [32, 124, 32]);
+        let r4: pw.PagedWriter = pw.append_bytes(r3, title);
+        let r5: pw.PagedWriter = pw.append_bytes(r4, [32, 124, 32]);
+        let r6: pw.PagedWriter = pw.append_bytes(r5, ds);
+        let r7: pw.PagedWriter = pw.append_bytes(r6, [32, 124, 32]);
+        let r8: pw.PagedWriter = pw.append_bytes(r7, ims);
+        next wt = pw.append_line(r8, [32, 124]);
+    }
+
+    let w32: pw.PagedWriter = pw.put_byte(wt, 10);
+    let w33: pw.PagedWriter = pw.append_line(w32, [35, 35, 32, 69, 110, 116, 114, 105, 101, 115]);
+    let w34: pw.PagedWriter = pw.put_byte(w33, 10);
+
+    iterate j over ledger.entries carrying we: pw.PagedWriter = w34 {
+        next we = write_entry(we, ledger.entries[j]);
+    }
+    return we;
+}
+
+fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+{
+    let ledger: Ledger = structured_read(
+        [114, 102, 99, 115, 47, 99, 111, 110, 102, 111, 114, 109, 97, 110, 99, 101, 45, 108, 101, 100, 103, 101, 114, 46, 106, 115, 111, 110],
+        [48, 46, 49]
+    );
+    if ledger.entries.len == 0 {
+        return PagedApplicationExit {
+            stdout: [],
+            stderr: [101, 109, 112, 116, 121, 32, 108, 101, 100, 103, 101, 114],
+            exit_code: 1
+        };
+    }
+    let out: pw.PagedWriter = render(ledger);
+    if !out.ok {
+        return PagedApplicationExit {
+            stdout: [],
+            stderr: [114, 101, 110, 100, 101, 114, 32, 98, 117, 102, 102, 101, 114, 32, 101, 120, 104, 97, 117, 115, 116, 101, 100],
+            exit_code: 1
+        };
+    }
+    return PagedApplicationExit {
+        stdout: pw.finish(out),
+        stderr: [],
+        exit_code: 0
+    };
+}

@@ -1,10 +1,10 @@
 {
   "schema_version": "mncs-family.repository-manifest/v0alpha1",
   "repository": "mncs-language",
-  "revision": 6,
+  "revision": 7,
   "manifest_location": "in-repository",
   "authority": {
-    "note": "mncs-language owns language semantics, profiles, libraries and examples. mncs-compiler owns implementation, bootstrap and compatibility."
+    "note": "mncs-language owns language semantics, profiles, conformance examples, and native language tooling. mncs-stdlib owns the canonical standard library. mncs-compiler owns implementation, bootstrap, and compatibility."
   },
   "verification": {
     "schema_version": "mncs-family.verification-obligation-inventory/v1",
@@ -15,7 +15,7 @@
     "layout": "mncs.repository-layout/1",
     "surfaces": [
       {
-        "path": "library/",
+        "path": "spec/",
         "class": "canonical",
         "authority": "mncs-language",
         "classification": {
@@ -26,9 +26,34 @@
         }
       },
       {
-        "path": "spec/",
+        "path": "tools/",
         "class": "canonical",
         "authority": "mncs-language",
+        "note": "Native MNCS source validation, capability projection, host-binding, RFC documentation, and corpus tooling.",
+        "classification": {
+          "authority": "canonical",
+          "lifecycle": "active",
+          "boundary_kind": "none",
+          "semantic_role": "canonical-semantic"
+        }
+      },
+      {
+        "path": "bin/mncs-language",
+        "class": "canonical",
+        "authority": "mncs-language",
+        "note": "Native Gen-10 launcher for mncs-language checks, projections, and first-class test suites.",
+        "classification": {
+          "authority": "canonical",
+          "lifecycle": "active",
+          "boundary_kind": "none",
+          "semantic_role": "canonical-semantic"
+        }
+      },
+      {
+        "path": ".mncs/stdlib-pin.json",
+        "class": "canonical",
+        "authority": "mncs-language",
+        "note": "Pinned canonical mncs-stdlib bundle and manifest identity.",
         "classification": {
           "authority": "canonical",
           "lifecycle": "active",
@@ -57,17 +82,6 @@
           "boundary_kind": "none",
           "semantic_role": "generated"
         }
-      },
-      {
-        "path": "scripts/generate_language_capabilities.py",
-        "class": "migration-shadow",
-        "note": "Deterministic projection adapter over compiler-owned inventories.",
-        "classification": {
-          "authority": "none",
-          "lifecycle": "temporary",
-          "boundary_kind": "filesystem",
-          "semantic_role": "temporary-host-semantic"
-        }
       }
     ]
   },
@@ -84,16 +98,6 @@
         ]
       },
       {
-        "contract": "core-standard-library",
-        "version": "1",
-        "kind": "mncs-library",
-        "stability": "experimental",
-        "fingerprint_sources": [
-          "library/core/",
-          "library/std/"
-        ]
-      },
-      {
         "contract": "source-profile",
         "version": "0.19",
         "kind": "language-profile",
@@ -103,25 +107,123 @@
         ]
       }
     ],
-    "consumes": [],
+    "consumes": [
+      {
+        "contract": "mncs-stdlib.stdlib-bundle",
+        "envelope": {
+          "op": "any"
+        },
+        "required": true,
+        "evidence_refs": [
+          ".mncs/stdlib-pin.json",
+          "bin/mncs-language",
+          "tools/check.mncs",
+          "tools/capabilities.mncs"
+        ]
+      },
+      {
+        "contract": "mncs-stdlib.stdlib-manifest",
+        "envelope": {
+          "op": "any"
+        },
+        "required": true,
+        "evidence_refs": [
+          ".mncs/stdlib-pin.json"
+        ]
+      },
+      {
+        "contract": "mncs-test.test-provider",
+        "envelope": {
+          "op": "any"
+        },
+        "required": true,
+        "scope": "CI test path",
+        "evidence_refs": [
+          ".github/workflows/ci.yml",
+          "tests/first_class_tests.mncs",
+          "tests/native/"
+        ]
+      }
+    ],
     "tests": [
       {
         "test": "language-sources",
         "covers": [
           "source-profile",
-          "core-standard-library",
           "capability-index"
         ],
         "obligation": "self",
         "invalidation_dependencies": [
-          "scripts/check_language.py",
+          ".mncs/stdlib-pin.json",
+          "bin/mncs-language",
+          "tools/",
           "tests/",
           "examples/"
         ],
         "command": {
           "argv": [
-            "python3",
-            "scripts/check_language.py"
+            "bin/mncs-language",
+            "check"
+          ],
+          "timeout_seconds": 120
+        }
+      },
+      {
+        "test": "language-capabilities",
+        "covers": [
+          "capability-index"
+        ],
+        "obligation": "self",
+        "invalidation_dependencies": [
+          ".mncs/stdlib-pin.json",
+          "tools/capabilities.mncs",
+          "docs/language-capabilities.json",
+          "docs/language-capability-deltas.json"
+        ],
+        "command": {
+          "argv": [
+            "bin/mncs-language",
+            "capabilities",
+            "check"
+          ],
+          "timeout_seconds": 120
+        }
+      },
+      {
+        "test": "language-host-bindings",
+        "covers": [
+          "source-profile"
+        ],
+        "obligation": "self",
+        "invalidation_dependencies": [
+          ".mncs/stdlib-pin.json",
+          "tools/language/host_bindings_core.mncs",
+          "tests/native/host_bindings_tests.mncs"
+        ],
+        "command": {
+          "argv": [
+            "bin/mncs-language",
+            "test-host-bindings"
+          ],
+          "timeout_seconds": 120
+        }
+      },
+      {
+        "test": "language-conformance",
+        "covers": [
+          "source-profile"
+        ],
+        "obligation": "self",
+        "invalidation_dependencies": [
+          ".mncs/stdlib-pin.json",
+          "tests/native/conformance_tests.mncs",
+          "tests/native/capabilities_tests.mncs",
+          "tests/first_class_tests.mncs"
+        ],
+        "command": {
+          "argv": [
+            "bin/mncs-language",
+            "test-conformance"
           ],
           "timeout_seconds": 120
         }

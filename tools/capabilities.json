@@ -1,0 +1,16 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "language.capabilities",
+  "source": "capabilities.mncs",
+  "module": "language.capabilities",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "."
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "compiler",
+    "records"
+  ]
+}

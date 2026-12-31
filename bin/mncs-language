@@ -1,0 +1,243 @@
+#!/usr/bin/env -S mncs-gen10 run-launcher
+{
+  "schema_version": "mncs.launcher/1",
+  "descriptor": "../tools/launcher.json",
+  "step_budget": 2000000,
+  "inspect_arguments": 1,
+  "routes": {
+    "check": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tools/check.json"
+        },
+        "--step-budget",
+        "128000000",
+        "--grant-structured",
+        "records",
+        "--grant-fs",
+        "repo=.",
+        "--grant-process",
+        {
+          "relative": "unset",
+          "override_env": "MNCS_COMPILER_GRANT"
+        },
+        "--",
+        {
+          "relative": "unset",
+          "override_env": "MNCS_BIN"
+        },
+        {
+          "relative": "unset",
+          "override_env": "MNCS_STDLIB_BUNDLE"
+        }
+      ]
+    },
+    "capabilities": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tools/capabilities.json"
+        },
+        "--step-budget",
+        "128000000",
+        "--grant-structured",
+        "records",
+        "--grant-process",
+        {
+          "relative": "unset",
+          "override_env": "MNCS_COMPILER_GRANT"
+        },
+        "--",
+        {
+          "relative": "unset",
+          "override_env": "MNCS_BIN"
+        },
+        {
+          "relative": "unset",
+          "override_env": "MNCS_STDLIB_BUNDLE"
+        }
+      ]
+    },
+    "host-bindings": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tools/host_bindings.json"
+        },
+        "--step-budget",
+        "128000000",
+        "--grant-structured",
+        "records",
+        "--"
+      ]
+    },
+    "rfc-docs": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tools/rfc_docs.json"
+        },
+        "--step-budget",
+        "128000000",
+        "--grant-structured",
+        "records"
+      ]
+    },
+    "corpora": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tools/corpora.json"
+        },
+        "--step-budget",
+        "128000000",
+        "--grant-structured",
+        "records",
+        "--grant-fs",
+        "journal=examples/execution",
+        "--"
+      ]
+    },
+    "run-frozen-experiment": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tools/frozen_experiment.json"
+        },
+        "--step-budget",
+        "128000000",
+        "--grant-process",
+        {
+          "relative": "unset",
+          "override_env": "MNCS_COMPILER_GRANT"
+        },
+        "--",
+        {
+          "relative": "unset",
+          "override_env": "MNCS_BIN"
+        }
+      ]
+    },
+    "test-first-class": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/first_class_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--step-budget",
+        "20000000",
+        "--format",
+        "json"
+      ]
+    },
+    "test-host-bindings": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/host_bindings_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../tools"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--step-budget",
+        "128000000",
+        "--format",
+        "json"
+      ]
+    },
+    "test-capabilities": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/capabilities_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../tools"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--step-budget",
+        "128000000",
+        "--format",
+        "json"
+      ]
+    },
+    "test-conformance": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/conformance_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--step-budget",
+        "128000000",
+        "--format",
+        "json"
+      ]
+    },
+    "test-process-lifecycle": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/process_lifecycle_effect.mncs"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--step-budget",
+        "20000000",
+        "--format",
+        "json"
+      ]
+    }
+  }
+}

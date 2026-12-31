@@ -1,0 +1,13 @@
+{
+  "schema_version": "mncs.stdlib-pin/1",
+  "repository": "mncs-stdlib",
+  "commit": "4c2ef56a957034255593ece3708bcb50e77f3570",
+  "bundle_identity": "mncs:stdlib-bundle:b6f290b77ef77c1faa60b94ec4a5cc2e1d47db9794756e1bbadbe29b218cc863",
+  "bundle_sha256": "sha256:002331239cb7f80d81f609d688633ad063fe7e57c60fd4eea7a74f6ed52539b5",
+  "manifest_sha256": "sha256:14e984070b05024da924062a0605b92a956b702a2118af904e21f0043cac6258",
+  "module_count": 75,
+  "requires_profile": {
+    "min": "0.5",
+    "max": "0.19"
+  }
+}

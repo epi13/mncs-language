@@ -4,8 +4,71 @@ permissions:
   contents: read
 jobs:
   language:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      MNCS_NATIVE_APPLICATION_CACHE_DIR: ${{ github.workspace }}/compiler-cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: python3 scripts/check_language.py
-      - run: python3 scripts/test_generate_host_bindings.py
+        with:
+          path: language
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: epi13/mncs-language
+          ref: f06513c35583ab74258b360ca4a903d9b487f14f
+          path: bootstrap
+          persist-credentials: false
+      - name: Fetch pinned canonical stdlib bundle and native test assertions
+        shell: bash
+        run: |
+          STDLIB_COMMIT="$(jq -r .commit language/.mncs/stdlib-pin.json)"
+          git init mncs-stdlib
+          git -C mncs-stdlib fetch --depth=1 https://github.com/epi13/mncs-stdlib.git "$STDLIB_COMMIT"
+          mkdir -p mncs-stdlib/dist
+          git -C mncs-stdlib show FETCH_HEAD:dist/stdlib-bundle.json > mncs-stdlib/dist/stdlib-bundle.json
+          git -C mncs-stdlib show FETCH_HEAD:stdlib-manifest.json > mncs-stdlib/stdlib-manifest.json
+
+          git init mncs-test
+          git -C mncs-test fetch --depth=1 https://github.com/epi13/mncs-test.git 312bb983067d60b160424fe5397e9a53b917dad5
+          mkdir -p mncs-test/native/mncs/test
+          for module in assertions suite identity_pages; do
+            git -C mncs-test show "FETCH_HEAD:native/mncs/test/$module.mncs" > "mncs-test/native/mncs/test/$module.mncs"
+          done
+      - name: Build Gen-10
+        working-directory: bootstrap
+        run: cargo build --release --locked -p mncs-cli
+      - name: Run native checks, projections, corpora, and first-class suites
+        working-directory: language
+        shell: bash
+        run: |
+          export MNCS_BIN="$(realpath ../bootstrap/target/release/mncs)"
+          if [ -f ../bootstrap/target/release/mncs.exe ]; then
+            export MNCS_BIN="$(realpath ../bootstrap/target/release/mncs.exe)"
+          fi
+          export MNCS_COMPILER_GRANT="compiler=$MNCS_BIN"
+          export MNCS_STDLIB_BUNDLE="$(realpath ../mncs-stdlib/dist/stdlib-bundle.json)"
+          export MNCS_TEST_ROOT="$(realpath ../mncs-test)"
+          mkdir -p target
+
+          "$MNCS_BIN" run-launcher bin/mncs-language check
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities check
+          "$MNCS_BIN" run-launcher bin/mncs-language corpora
+
+          for suite in first-class host-bindings capabilities conformance; do
+            "$MNCS_BIN" run-launcher bin/mncs-language "test-$suite" > "target/$suite.json"
+          done
+          jq -se 'length == 4 and (map(.summary.passed) | add) == 17 and all(.[];
+            .verdict == "PASS" and .summary.passed == .selection.available_test_count
+            and .selection.available_test_count > 0
+            and .execution.fallback == false and .execution.host_subprocesses == 0)' target/*.json
+
+          "$MNCS_BIN" run-launcher bin/mncs-language rfc-docs > target/rfc-conformance.md
+          diff -u docs/rfc-conformance.md target/rfc-conformance.md
+
+          # Verify independent arithmetic-envelope expectations through the compiler
+          "$MNCS_BIN" check-lowering-execution examples/executable/arithmetic-envelope.mncs.json examples/execution/arithmetic-envelope-corpus.json

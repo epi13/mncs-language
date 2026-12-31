@@ -2,8 +2,12 @@
   "schema_version": "mncs.project-intent/1",
   "purpose": "MNCS Language investigates the opposite arrangement from conventional languages: contracts, effects, capabilities, assumptions, failure semantics, resource bounds, machine intent, and evidence are part of a program's meaning from the beginning -- machine-native without being machine-exclusive.",
   "entry": [
-    "python3 scripts/check_language.py",
-    "python3 scripts/test_generate_host_bindings.py"
+    "bin/mncs-language check",
+    "bin/mncs-language capabilities check",
+    "bin/mncs-language test-host-bindings",
+    "bin/mncs-language test-capabilities",
+    "bin/mncs-language test-conformance",
+    "bin/mncs-language test-first-class"
   ],
   "milestones": [
     {

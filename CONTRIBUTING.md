@@ -25,14 +25,30 @@ Implementation changes must cite the specification or RFC rule they exercise. Te
 
 ## Local checks
 
+Configure `MNCS_BIN` (a Gen-10 `mncs` binary), `MNCS_COMPILER_GRANT="compiler=$MNCS_BIN"`,
+`MNCS_STDLIB_BUNDLE` (the verified `mncs-stdlib` `dist/stdlib-bundle.json` matching
+`.mncs/stdlib-pin.json`), and `MNCS_TEST_ROOT` (providing `mncs.test.*`), then run:
+
 ```bash
-python3 scripts/check_language.py
-python3 scripts/test_generate_host_bindings.py
+bin/mncs-language check
+bin/mncs-language capabilities check
+bin/mncs-language corpora
+bin/mncs-language test-first-class
+bin/mncs-language test-host-bindings
+bin/mncs-language test-capabilities
+bin/mncs-language test-conformance
 ```
 
-Exercise semantic changes with [mncs-compiler](https://github.com/epi13/mncs-compiler).
-Include accepted and rejected examples and the compiler revision. To refresh
-the capability index, follow the [inventory CLI guide](https://github.com/epi13/mncs-compiler/blob/main/docs/STAGE0-COMPATIBILITY.md).
+Regenerate RFC conformance documentation from `rfcs/conformance-ledger.json` with:
+
+```bash
+bin/mncs-language rfc-docs > docs/rfc-conformance.md
+```
+
+Standard-library changes belong in [mncs-stdlib](https://github.com/epi13/mncs-stdlib),
+not in a local `library/` tree. Exercise semantic changes with
+[mncs-compiler](https://github.com/epi13/mncs-compiler) and record the external
+compiler revision in all execution evidence.
 
 ## RFC naming
 

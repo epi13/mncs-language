@@ -1,7 +1,7 @@
 {
   "schema_version": "mncs-family.verification-obligation-inventory/v1",
   "repository": "mncs-language",
-  "revision": 2,
+  "revision": 3,
   "obligations": [
     {
       "identity": "mncs-language.profile.parser-contract",
@@ -16,6 +16,7 @@
       ],
       "invalidation_dependencies": [
         "spec/source-profile-registry.json",
+        ".mncs/stdlib-pin.json",
         "examples/source/"
       ],
       "executor": {
@@ -46,13 +47,13 @@
         "mncs:0.2:program:mncs.std.process.v1"
       ],
       "invalidation_dependencies": [
-        "library/std/process.mncs",
+        ".mncs/stdlib-pin.json",
         "tests/process_lifecycle_effect.mncs"
       ],
       "executor": {
         "provider": "mncs-test",
         "kind": "native_first_class_test",
-        "entrypoint": "mncs-test run",
+        "entrypoint": "bin/mncs-language test-process-lifecycle",
         "source_paths": [
           "tests/process_lifecycle_effect.mncs"
         ],

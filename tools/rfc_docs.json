@@ -1,0 +1,15 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "language.rfc_docs",
+  "source": "rfc_docs.mncs",
+  "module": "language.rfc_docs",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "."
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "records"
+  ]
+}

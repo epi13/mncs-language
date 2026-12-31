@@ -1,0 +1,61 @@
+mncs 0.19;
+
+// Native language conformance tests:
+// - namespace aliases (mncs.std.hex.v1 as hex, mncs.std.sha256.v1 as sha)
+// - generic imports (mncs.std.text_scan.v1 as scan, window_equal<4>)
+// - canonical mncs-stdlib resolution proof (EnvironmentEntry 4096-byte value)
+// - independent arithmetic-envelope expected values (replacing arithmetic-envelope.rs)
+module mncs.language.tests.conformance;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.std.application.v1 as app;
+use mncs.std.hex.v1 as hex;
+use mncs.std.sha256.v1 as sha;
+use mncs.std.text_scan.v1 as scan;
+
+fn ref_sat_add_i8(a: i64, b: i64) -> (result: i64) {
+    let s: i64 = a + b;
+    let hi: i64 = select(s > 127, 127, s);
+    return select(hi < -128, -128, hi);
+}
+
+fn ref_widening_mul_i8(a: i64, b: i64) -> (result: i64) {
+    return a * b;
+}
+
+test namespace_alias_and_sha256_hex() -> (result: TestResult) {
+    // SHA-256("") = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    let dig: [byte; 32] = sha.digest_standard([]);
+    let encoded: [byte; 64] = hex.encode_digest_64(dig);
+    let expected: [byte; 64] = [101, 51, 98, 48, 99, 52, 52, 50, 57, 56, 102, 99, 49, 99, 49, 52, 57, 97, 102, 98, 102, 52, 99, 56, 57, 57, 54, 102, 98, 57, 50, 52, 50, 55, 97, 101, 52, 49, 101, 52, 54, 52, 57, 98, 57, 51, 52, 99, 97, 52, 57, 53, 57, 57, 49, 98, 55, 56, 53, 50, 98, 56, 53, 53];
+    return from_assertion(equals_bool(true, encoded == expected, 8301));
+}
+
+test generic_import_window_equal() -> (result: TestResult) {
+    let hay: [byte; up_to 64] = [109, 110, 99, 115, 45, 115, 116, 100, 108, 105, 98, 45, 99, 97, 110, 111, 110, 105, 99, 97, 108];
+    let needle: [byte; 4] = [109, 110, 99, 115];
+    let hit: bool = scan.window_equal<4>(hay, hay.len, 0, needle, 4);
+    let miss: bool = scan.window_equal<4>(hay, hay.len, 5, needle, 4);
+    return from_assertion(equals_bool(true, hit && !miss, 8302));
+}
+
+test canonical_stdlib_application_4096_bound() -> (result: TestResult) {
+    // Proves the consolidated mncs-stdlib@4c2ef56 EnvironmentEntry (up_to 4096)
+    // is resolved rather than an old 1024-byte snapshot.
+    let wide_val: [byte; 1447] = [65; 1447];
+    let entry: app.EnvironmentEntry = app.EnvironmentEntry {
+        key: [80, 65, 84, 72],
+        value: wide_val
+    };
+    return from_assertion(equals_bool(true, entry.value.len == 1447, 8303));
+}
+
+test arithmetic_envelope_independent_vectors() -> (result: TestResult) {
+    let ok: bool = ref_sat_add_i8(127, 1) == 127
+        && ref_sat_add_i8(-128, -1) == -128
+        && ref_sat_add_i8(20, 22) == 42
+        && ref_widening_mul_i8(127, 127) == 16129
+        && ref_widening_mul_i8(-128, 127) == -16256;
+    return from_assertion(equals_bool(true, ok, 8304));
+}

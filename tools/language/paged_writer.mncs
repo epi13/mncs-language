@@ -1,0 +1,140 @@
+mncs 0.19;
+
+// Paged byte buffer for native tools that emit multi-kilobyte text, Markdown,
+// JSON, or generated interoperability artifacts via PagedApplicationExit.
+module language.paged_writer;
+
+use mncs.std.json_emit.v1 as json;
+
+record PagedWriter {
+    pages: [[byte; up_to 4096]; 1024],
+    page_count: u64,
+    cur: [byte; 4096],
+    cur_len: u64,
+    ok: bool
+}
+
+fn open() -> (result: PagedWriter) {
+    let empty: [byte; up_to 4096] = [];
+    return PagedWriter {
+        pages: [empty; 1024],
+        page_count: 0,
+        cur: [0; 4096],
+        cur_len: 0,
+        ok: true
+    };
+}
+
+fn flush_page(w: PagedWriter) -> (result: PagedWriter) {
+    if !w.ok {
+        return w;
+    }
+    if w.cur_len == 0 {
+        return w;
+    }
+    if w.page_count >= 1024 || w.cur_len > 4096 {
+        return PagedWriter { ..w, ok: false };
+    }
+    let cur: [byte; 4096] = w.cur;
+    let slice: [byte; up_to 4096] = cur[0..w.cur_len];
+    return PagedWriter {
+        pages: replace(w.pages, w.page_count, slice),
+        page_count: w.page_count + 1,
+        cur: [0; 4096],
+        cur_len: 0,
+        ok: true
+    };
+}
+
+fn put_byte(w: PagedWriter, b: byte) -> (result: PagedWriter) {
+    if !w.ok {
+        return w;
+    }
+    if w.cur_len == 4096 {
+        let flushed: PagedWriter = flush_page(w);
+        if !flushed.ok {
+            return flushed;
+        }
+        return PagedWriter {
+            ..flushed,
+            cur: replace(flushed.cur, 0, b),
+            cur_len: 1
+        };
+    }
+    if w.cur_len > 4096 {
+        return PagedWriter { ..w, ok: false };
+    }
+    return PagedWriter {
+        ..w,
+        cur: replace(w.cur, w.cur_len, b),
+        cur_len: w.cur_len + 1
+    };
+}
+
+fn append_bytes(w: PagedWriter, src: [byte; up_to 4096]) -> (result: PagedWriter) {
+    if !w.ok {
+        return w;
+    }
+    if src.len == 0 {
+        return w;
+    }
+    if w.cur_len > 4096 {
+        return PagedWriter { ..w, ok: false };
+    }
+    let space: u64 = 4096 - w.cur_len;
+    if src.len <= space {
+        return PagedWriter {
+            ..w,
+            cur: copy_span(w.cur, w.cur_len, src, 0, src.len),
+            cur_len: w.cur_len + src.len
+        };
+    }
+    let first: PagedWriter = PagedWriter {
+        ..w,
+        cur: copy_span(w.cur, w.cur_len, src, 0, space),
+        cur_len: 4096
+    };
+    let flushed: PagedWriter = flush_page(first);
+    if !flushed.ok {
+        return flushed;
+    }
+    let rem: u64 = src.len - space;
+    return PagedWriter {
+        ..flushed,
+        cur: copy_span(flushed.cur, 0, src, space, rem),
+        cur_len: rem
+    };
+}
+
+fn append_line(w: PagedWriter, src: [byte; up_to 4096]) -> (result: PagedWriter) {
+    return put_byte(append_bytes(w, src), 10);
+}
+
+fn put_u64(w: PagedWriter, value: u64) -> (result: PagedWriter) {
+    let digits: Writer = json.put_u64(json.open(), value);
+    if !digits.ok || digits.len > 64 {
+        return PagedWriter { ..w, ok: false };
+    }
+    let buf: [byte; 64] = digits.buf;
+    let view: [byte; up_to 4096] = buf[0..digits.len];
+    return append_bytes(w, view);
+}
+
+fn put_i64(w: PagedWriter, value: i64) -> (result: PagedWriter) {
+    let digits: Writer = json.int_value(json.open(), value);
+    if !digits.ok || digits.len > 64 {
+        return PagedWriter { ..w, ok: false };
+    }
+    let buf: [byte; 64] = digits.buf;
+    let view: [byte; up_to 4096] = buf[0..digits.len];
+    return append_bytes(w, view);
+}
+
+fn finish(w: PagedWriter) -> (result: [[byte; up_to 4096]; up_to 1024]) {
+    let flushed: PagedWriter = flush_page(w);
+    if !flushed.ok || flushed.page_count > 1024 {
+        return [];
+    }
+    let pages: [[byte; up_to 4096]; 1024] = flushed.pages;
+    return pages[0..flushed.page_count];
+}

@@ -1,0 +1,61 @@
+mncs 0.19;
+
+// CLI entrypoint for the native MNCS typed-call host binding generator.
+// Usage: bin/mncs-language host-bindings <python|rust> <abi-doc.json>
+module language.host_bindings;
+
+use mncs.std.application.v1 as app;
+use language.paged_writer as pw;
+use language.host_bindings_core as hb;
+
+record PagedApplicationExit {
+    stdout: [[byte; up_to 4096]; up_to 1024],
+    stderr: [byte; up_to 1024],
+    exit_code: i64
+}
+
+fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+{
+    if ctx.argv_count != 2 || ctx.argv.len != 2 {
+        return PagedApplicationExit {
+            stdout: [],
+            stderr: [117, 115, 97, 103, 101, 58, 32, 104, 111, 115, 116, 45, 98, 105, 110, 100, 105, 110, 103, 115, 32, 60, 112, 121, 116, 104, 111, 110, 124, 114, 117, 115, 116, 62, 32, 60, 97, 98, 105, 46, 106, 115, 111, 110, 62],
+            exit_code: 2
+        };
+    }
+    let is_py: bool = ctx.argv[0] == [112, 121, 116, 104, 111, 110];
+    let is_rs: bool = ctx.argv[0] == [114, 117, 115, 116];
+    if !is_py && !is_rs {
+        return PagedApplicationExit {
+            stdout: [],
+            stderr: [117, 110, 115, 117, 112, 112, 111, 114, 116, 101, 100, 32, 108, 97, 110, 103, 117, 97, 103, 101],
+            exit_code: 2
+        };
+    }
+    let abi: hb.AbiDoc = structured_read(ctx.argv[1], [48, 46, 49]);
+    let checked: hb.AbiDoc = hb.validate_abi(abi);
+    if !checked.valid {
+        let err_msg: [byte; up_to 1024] = checked.error;
+        return PagedApplicationExit {
+            stdout: [],
+            stderr: err_msg,
+            exit_code: 1
+        };
+    }
+    let out: pw.PagedWriter = select(is_rs, hb.render_rust(checked), hb.render_python(checked));
+    if !out.ok {
+        return PagedApplicationExit {
+            stdout: [],
+            stderr: [114, 101, 110, 100, 101, 114, 32, 102, 97, 105, 108, 101, 100],
+            exit_code: 1
+        };
+    }
+    return PagedApplicationExit {
+        stdout: pw.finish(out),
+        stderr: [],
+        exit_code: 0
+    };
+}

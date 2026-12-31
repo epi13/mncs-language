@@ -11,16 +11,6 @@
       "version": "1"
     },
     {
-      "contract": "core-standard-library",
-      "fingerprint_sources": [
-        "library/core/",
-        "library/std/"
-      ],
-      "kind": "mncs-library",
-      "stability": "experimental",
-      "version": "1"
-    },
-    {
       "contract": "source-profile",
       "fingerprint_sources": [
         "spec/source-profile-registry.json"
@@ -30,15 +20,56 @@
       "version": "0.19"
     }
   ],
-  "dependencies": [],
+  "dependencies": [
+    {
+      "contract": "mncs-stdlib.stdlib-bundle",
+      "envelope": {
+        "op": "any"
+      },
+      "evidence_refs": [
+        ".mncs/stdlib-pin.json",
+        "bin/mncs-language",
+        "tools/check.mncs",
+        "tools/capabilities.mncs"
+      ],
+      "required": true
+    },
+    {
+      "contract": "mncs-stdlib.stdlib-manifest",
+      "envelope": {
+        "op": "any"
+      },
+      "evidence_refs": [
+        ".mncs/stdlib-pin.json"
+      ],
+      "required": true
+    },
+    {
+      "contract": "mncs-test.test-provider",
+      "envelope": {
+        "op": "any"
+      },
+      "evidence_refs": [
+        ".github/workflows/ci.yml",
+        "tests/first_class_tests.mncs",
+        "tests/native/"
+      ],
+      "required": true,
+      "scope": "CI test path"
+    }
+  ],
   "entry": [
-    "python3 scripts/check_language.py",
-    "python3 scripts/test_generate_host_bindings.py"
+    "bin/mncs-language check",
+    "bin/mncs-language capabilities check",
+    "bin/mncs-language test-host-bindings",
+    "bin/mncs-language test-capabilities",
+    "bin/mncs-language test-conformance",
+    "bin/mncs-language test-first-class"
   ],
   "purpose": "MNCS Language investigates the opposite arrangement from conventional languages: contracts, effects, capabilities, assumptions, failure semantics, resource bounds, machine intent, and evidence are part of a program's meaning from the beginning -- machine-native without being machine-exclusive.",
   "repository": "mncs-language",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:b99c886843c8fde11cff122da037fa4ae252aa9152783abbe0f33411a7f6ff91",
+  "source_identity": "sha256:68f1446f89aa3ceb3bf9145a6eb3641f5fccfe6ca08673bced5d261978076a11",
   "structure": {
     "layout": "mncs.repository-layout/1",
     "surfaces": [
@@ -51,7 +82,7 @@
           "lifecycle": "active",
           "semantic_role": "canonical-semantic"
         },
-        "path": "library/"
+        "path": "spec/"
       },
       {
         "authority": "mncs-language",
@@ -62,7 +93,32 @@
           "lifecycle": "active",
           "semantic_role": "canonical-semantic"
         },
-        "path": "spec/"
+        "note": "Native MNCS source validation, capability projection, host-binding, RFC documentation, and corpus tooling.",
+        "path": "tools/"
+      },
+      {
+        "authority": "mncs-language",
+        "class": "canonical",
+        "classification": {
+          "authority": "canonical",
+          "boundary_kind": "none",
+          "lifecycle": "active",
+          "semantic_role": "canonical-semantic"
+        },
+        "note": "Native Gen-10 launcher for mncs-language checks, projections, and first-class test suites.",
+        "path": "bin/mncs-language"
+      },
+      {
+        "authority": "mncs-language",
+        "class": "canonical",
+        "classification": {
+          "authority": "canonical",
+          "boundary_kind": "none",
+          "lifecycle": "active",
+          "semantic_role": "canonical-semantic"
+        },
+        "note": "Pinned canonical mncs-stdlib bundle and manifest identity.",
+        "path": ".mncs/stdlib-pin.json"
       },
       {
         "class": "canonical",
@@ -85,17 +141,6 @@
           "semantic_role": "generated"
         },
         "path": "docs/language-capabilities.json"
-      },
-      {
-        "class": "migration-shadow",
-        "classification": {
-          "authority": "none",
-          "boundary_kind": "filesystem",
-          "lifecycle": "temporary",
-          "semantic_role": "temporary-host-semantic"
-        },
-        "note": "Deterministic projection adapter over compiler-owned inventories.",
-        "path": "scripts/generate_language_capabilities.py"
       }
     ]
   }

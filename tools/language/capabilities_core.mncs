@@ -1,0 +1,95 @@
+mncs 0.19;
+
+// Pure MNCS capability projection validation and delta-journal transition logic.
+// Shared between tools/capabilities.mncs and tests/native/capabilities_tests.mncs.
+module language.capabilities_core;
+
+use mncs.std.sha256.v1 as sha;
+use mncs.std.hex.v1 as hex;
+use language.paged_writer as pw;
+
+record DeltaSummary {
+    previous_content_identity: [byte; up_to 128],
+    current_content_identity: [byte; up_to 128],
+    from_profile: [byte; up_to 32],
+    to_profile: [byte; up_to 32]
+}
+
+record DeltaState {
+    ok: bool,
+    error: [byte; up_to 128],
+    retention: u64,
+    deltas: [DeltaSummary; up_to 16]
+}
+
+fn check_linkage(state: DeltaState, before_id: [byte; up_to 128]) -> (result: bool) {
+    if state.deltas.len == 0 || before_id.len == 0 {
+        return true;
+    }
+    let latest: DeltaSummary = state.deltas[state.deltas.len - 1];
+    return latest.current_content_identity == before_id;
+}
+
+fn apply_transition(
+    state: DeltaState,
+    before_id: [byte; up_to 128],
+    after_id: [byte; up_to 128],
+    from_profile: [byte; up_to 32],
+    to_profile: [byte; up_to 32]
+) -> (result: DeltaState) {
+    if !check_linkage(state, before_id) {
+        return DeltaState {
+            ..state,
+            ok: false,
+            error: [106, 111, 117, 114, 110, 97, 108, 32, 108, 105, 110, 107, 97, 103, 101, 32, 98, 114, 111, 107, 101, 110, 58, 32, 108, 97, 116, 101, 115, 116, 32, 101, 110, 116, 114, 121, 32, 33, 61, 32, 99, 111, 109, 109, 105, 116, 116, 101, 100, 32, 105, 110, 100, 101, 120]
+        };
+    }
+    if before_id.len == 0 || before_id == after_id {
+        return DeltaState { ..state, ok: true, error: [] };
+    }
+    let entry: DeltaSummary = DeltaSummary {
+        previous_content_identity: before_id,
+        current_content_identity: after_id,
+        from_profile: from_profile,
+        to_profile: to_profile
+    };
+    let cap: u64 = select(state.retention > 0 && state.retention <= 16, state.retention, 8);
+    let blank: DeltaSummary = DeltaSummary {
+        previous_content_identity: [],
+        current_content_identity: [],
+        from_profile: [],
+        to_profile: []
+    };
+    let n: u64 = state.deltas.len;
+    if n == 0 {
+        return DeltaState { ok: true, error: [], retention: cap, deltas: [entry] };
+    }
+    let drop: u64 = select(n >= cap, n + 1 - cap, 0);
+    let keep: u64 = n - drop;
+    iterate i up_to 16 carrying buf: [DeltaSummary; 16] = [blank; 16] {
+        let src_idx: u64 = select(i < keep && i + drop < n, i + drop, 0);
+        let item: DeltaSummary = select(i < keep && n > 0, state.deltas[src_idx], entry);
+        let write: bool = i <= keep;
+        next buf = select(write, replace(buf, i, item), buf);
+    }
+    return DeltaState {
+        ok: true,
+        error: [],
+        retention: cap,
+        deltas: buf[0..keep + 1]
+    };
+}
+
+fn verify_bundle_match(expected_id: [byte; up_to 256], expected_count: u64, actual_id: [byte; up_to 256], actual_count: u64) -> (result: bool) {
+    return expected_id.len > 0 && expected_count > 0 && expected_id == actual_id && expected_count == actual_count;
+}
+
+fn is_private_elaborate(name: [byte; up_to 128]) -> (result: bool) {
+    if name.len < 10 { return false; }
+    return name[0..10] == [101, 108, 97, 98, 111, 114, 97, 116, 101, 95];
+}
+
+fn sha256_id_of_bytes(data: [byte; up_to 4096]) -> (result: [byte; 71]) {
+    let dig: [byte; 32] = sha.digest_standard(data);
+    return hex.format_sha256_id(dig);
+}

@@ -1,7 +1,8 @@
 # Generated typed host bindings
 
-`mncs abi` is the language-owned callable metadata source. The small
-`scripts/generate_host_bindings.py` generator turns that metadata into
+`mncs abi` is the language-owned callable metadata source. The native MNCS
+generator (`bin/mncs-language host-bindings`, implemented in
+`tools/language/host_bindings_core.mncs`) turns that metadata into
 language-facing wrappers over the existing typed-call ABI:
 
 ```text

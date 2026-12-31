@@ -1,7 +1,7 @@
 # RFC Conformance
 
 > Generated from `rfcs/conformance-ledger.json` by
-> `scripts/gen_rfc_ledger_docs.py`. Do not edit by hand.
+> `bin/mncs-language rfc-docs`. Do not edit by hand.
 
 Ledger revision `bfa455a5453ee36edfa3987de12b136bed95356c` covering 49 RFCs: 76 satisfied, 32 partially satisfied, 38 unsatisfied criteria.
 
@@ -831,3 +831,4 @@ Ledger revision `bfa455a5453ee36edfa3987de12b136bed95356c` covering 49 RFCs: 76 
   - End-to-end Forge receipt and declared-workflow validation remains open.
 - Pressure sources: Forge declared process workflow.
 - Note: RFC text remains Proposed. Focused profile-admission coverage passes; process transport and Forge validation obligations remain open.
+

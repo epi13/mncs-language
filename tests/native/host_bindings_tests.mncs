@@ -1,0 +1,134 @@
+mncs 0.19;
+
+// Native first-class regression suite for typed-call host bindings.
+// Replaces scripts/test_generate_host_bindings.py and adds ABI validation,
+// interface identity enforcement, and stale-binding identity checks.
+module mncs.language.tests.host_bindings;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use language.paged_writer as pw;
+use language.host_bindings_core as hb;
+
+fn contains_in_page(page: [byte; up_to 4096], needle: [byte; up_to 256]) -> (result: bool) {
+    if needle.len == 0 { return true; }
+    if needle.len > page.len { return false; }
+    let limit: u64 = page.len - needle.len + 1;
+    iterate i over page carrying found: bool = false {
+        if found || i >= limit { return found; }
+        let matched: bool = page[i..i + needle.len] == needle;
+        next found = matched;
+    }
+    return found;
+}
+
+fn contains_in_pages(pages: [[byte; up_to 4096]; up_to 1024], needle: [byte; up_to 256]) -> (result: bool) {
+    iterate p over pages carrying found: bool = false {
+        if found { return true; }
+        next found = contains_in_page(pages[p], needle);
+    }
+    return found;
+}
+
+fn sample_abi() -> (result: hb.AbiDoc) {
+    let byte_view: hb.TypeDesc = hb.TypeDesc { kind: 8, elem_kind: 4, name: [], elem_name: [] };
+    let u64_seq: hb.TypeDesc = hb.TypeDesc { kind: 9, elem_kind: 3, name: [], elem_name: [] };
+    let feed_fn: hb.FunctionDef = hb.FunctionDef {
+        name: [102, 101, 101, 100],
+        declaring_module: [112, 114, 111, 98, 101, 46, 98, 105, 110, 100, 105, 110, 103, 115, 46, 118, 49],
+        input_names: [[98, 121, 116, 101, 115], [115, 116, 97, 116, 101]],
+        inputs: [byte_view, u64_seq],
+        outputs: [u64_seq]
+    };
+    let marker: hb.CompositeDef = hb.CompositeDef {
+        is_finite: true,
+        name: [77, 97, 114, 107, 101, 114],
+        variants: [[82, 101, 97, 100, 121]],
+        fields: []
+    };
+    return hb.AbiDoc {
+        valid: true,
+        error: [],
+        schema_version: [48, 46, 49],
+        interface_identity: [97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97],
+        module_name: [112, 114, 111, 98, 101, 46, 98, 105, 110, 100, 105, 110, 103, 115, 46, 118, 49],
+        typed_call_schema_version: [109, 110, 99, 115, 46, 116, 121, 112, 101, 100, 45, 99, 97, 108, 108, 47, 49],
+        composites: [marker],
+        functions: [feed_fn]
+    };
+}
+
+test rust_binding_bounded_view_and_multi_arg() -> (result: TestResult) {
+    let w: pw.PagedWriter = hb.render_rust(sample_abi());
+    let pages: [[byte; up_to 4096]; up_to 1024] = pw.finish(w);
+    let ok: bool = w.ok
+        && contains_in_pages(pages, [112, 117, 98, 32, 102, 110, 32, 102, 101, 101, 100, 40, 115, 101, 115, 115, 105, 111, 110, 58, 32, 38, 83, 101, 115, 115, 105, 111, 110, 44, 32, 98, 121, 116, 101, 115, 58, 32, 86, 101, 99, 60, 117, 56, 62, 44, 32, 115, 116, 97, 116, 101, 58, 32, 86, 101, 99, 60, 117, 54, 52, 62])
+        && contains_in_pages(pages, [123, 34, 98, 121, 116, 101, 34, 58, 32, 123, 34, 118, 97, 108, 117, 101, 34, 58, 32, 105, 116, 101, 109, 125, 125])
+        && contains_in_pages(pages, [116, 121, 112, 101, 100, 95, 99, 97, 108, 108, 40, 115, 101, 115, 115, 105, 111, 110, 44, 32, 34, 112, 114, 111, 98, 101, 46, 98, 105, 110, 100, 105, 110, 103, 115, 46, 118, 49, 34, 44, 32, 34, 102, 101, 101, 100, 34])
+        && contains_in_pages(pages, [111, 112, 116, 105, 111, 110, 115, 46, 101, 120, 112, 101, 99, 116, 101, 100, 95, 105, 110, 116, 101, 114, 102, 97, 99, 101, 95, 105, 100, 101, 110, 116, 105, 116, 121, 32, 61, 32, 83, 111, 109, 101, 40, 73, 78, 84, 69, 82, 70, 65, 67, 69, 95, 73, 68, 69, 78, 84, 73, 84, 89, 46, 116, 111, 95, 111, 119, 110, 101, 100, 40, 41, 41, 59]);
+    return from_assertion(equals_bool(true, ok, 8101));
+}
+
+test python_binding_byte_views_and_multi_arg() -> (result: TestResult) {
+    let w: pw.PagedWriter = hb.render_python(sample_abi());
+    let pages: [[byte; up_to 4096]; up_to 1024] = pw.finish(w);
+    let ok: bool = w.ok
+        && contains_in_pages(pages, [100, 101, 102, 32, 102, 101, 101, 100, 40, 115, 101, 108, 102, 44, 32, 98, 121, 116, 101, 115, 58, 32, 98, 121, 116, 101, 115, 44, 32, 115, 116, 97, 116, 101, 58, 32, 116, 117, 112, 108, 101, 91, 65, 110, 121, 44, 32, 46, 46, 46, 93, 41])
+        && contains_in_pages(pages, [116, 121, 112, 101, 100, 95, 97, 114, 103, 117, 109, 101, 110, 116, 115, 32, 61, 32, 91, 95, 101, 110, 99, 111, 100, 101, 40, 97, 114, 103, 117, 109, 101, 110, 116, 41, 32, 102, 111, 114, 32, 97, 114, 103, 117, 109, 101, 110, 116, 32, 105, 110, 32, 97, 114, 103, 117, 109, 101, 110, 116, 115, 93])
+        && contains_in_pages(pages, [39, 99, 97, 108, 108, 39, 44, 32, 115, 116, 114, 40, 115, 101, 108, 102, 46, 95, 99, 111, 110, 102, 105, 103, 46, 115, 111, 117, 114, 99, 101, 41])
+        && contains_in_pages(pages, [39, 45, 45, 105, 110, 116, 101, 114, 102, 97, 99, 101, 45, 105, 100, 101, 110, 116, 105, 116, 121, 39, 44, 32, 73, 78, 84, 69, 82, 70, 65, 67, 69, 95, 73, 68, 69, 78, 84, 73, 84, 89])
+        && contains_in_pages(pages, [114, 101, 116, 117, 114, 110, 32, 98, 121, 116, 101, 115, 40, 100, 101, 99, 111, 100, 101, 100, 41, 32, 105, 102, 32, 101, 108, 101, 109, 101, 110, 116, 95, 100, 101, 115, 99, 114, 105, 112, 116, 111, 114, 32, 61, 61, 32, 39, 98, 121, 116, 101, 39, 32, 101, 108, 115, 101, 32, 100, 101, 99, 111, 100, 101, 100]);
+    return from_assertion(equals_bool(true, ok, 8102));
+}
+
+test rust_record_decoder_object_and_pair_validation() -> (result: TestResult) {
+    let w: pw.PagedWriter = hb.render_rust(sample_abi());
+    let pages: [[byte; up_to 4096]; up_to 1024] = pw.finish(w);
+    let ok: bool = w.ok
+        && contains_in_pages(pages, [105, 102, 32, 108, 101, 116, 32, 83, 111, 109, 101, 40, 102, 105, 101, 108, 100, 115, 41, 32, 61, 32, 102, 105, 101, 108, 100, 115, 46, 97, 115, 95, 111, 98, 106, 101, 99, 116, 40, 41])
+        && contains_in_pages(pages, [108, 101, 116, 32, 112, 97, 105, 114, 115, 32, 61, 32, 102, 105, 101, 108, 100, 115, 46, 97, 115, 95, 97, 114, 114, 97, 121, 40, 41])
+        && contains_in_pages(pages, [116, 121, 112, 101, 100, 32, 114, 101, 99, 111, 114, 100, 32, 99, 111, 110, 116, 97, 105, 110, 115, 32, 97, 32, 109, 97, 108, 102, 111, 114, 109, 101, 100, 32, 102, 105, 101, 108, 100, 32, 112, 97, 105, 114])
+        && contains_in_pages(pages, [116, 121, 112, 101, 100, 32, 114, 101, 99, 111, 114, 100, 32, 99, 111, 110, 116, 97, 105, 110, 115, 32, 100, 117, 112, 108, 105, 99, 97, 116, 101, 32, 102, 105, 101, 108, 100]);
+    return from_assertion(equals_bool(true, ok, 8103));
+}
+
+test rust_binding_clones_opaque_json_returns() -> (result: TestResult) {
+    let base: hb.AbiDoc = sample_abi();
+    let opaque_desc: hb.TypeDesc = hb.TypeDesc { kind: 0, elem_kind: 0, name: [], elem_name: [] };
+    let opaque_fn: hb.FunctionDef = hb.FunctionDef {
+        name: [111, 112, 97, 113, 117, 101],
+        declaring_module: [112, 114, 111, 98, 101, 46, 98, 105, 110, 100, 105, 110, 103, 115, 46, 118, 49],
+        input_names: [],
+        inputs: [],
+        outputs: [opaque_desc]
+    };
+    let abi: hb.AbiDoc = hb.AbiDoc { ..base, functions: [base.functions[0], opaque_fn] };
+    let w: pw.PagedWriter = hb.render_rust(abi);
+    let pages: [[byte; up_to 4096]; up_to 1024] = pw.finish(w);
+    let ok: bool = w.ok
+        && contains_in_pages(pages, [112, 117, 98, 32, 102, 110, 32, 111, 112, 97, 113, 117, 101, 40, 115, 101, 115, 115, 105, 111, 110, 58, 32, 38, 83, 101, 115, 115, 105, 111, 110, 44, 32, 111, 112, 116, 105, 111, 110, 115, 58, 32, 67, 97, 108, 108, 79, 112, 116, 105, 111, 110, 115, 41, 32, 45, 62, 32, 82, 101, 115, 117, 108, 116, 60, 115, 101, 114, 100, 101, 95, 106, 115, 111, 110, 58, 58, 86, 97, 108, 117, 101, 44, 32, 69, 109, 98, 101, 100, 69, 114, 114, 111, 114, 62])
+        && contains_in_pages(pages, [79, 107, 40, 40, 42, 38, 118, 97, 108, 117, 101, 41, 46, 99, 108, 111, 110, 101, 40, 41, 41]);
+    return from_assertion(equals_bool(true, ok, 8104));
+}
+
+test python_record_decoder_rejects_malformed_and_duplicate_pairs() -> (result: TestResult) {
+    let w: pw.PagedWriter = hb.render_python(sample_abi());
+    let pages: [[byte; up_to 4096]; up_to 1024] = pw.finish(w);
+    let ok: bool = w.ok
+        && contains_in_pages(pages, [102, 111, 114, 32, 112, 97, 105, 114, 32, 105, 110, 32, 112, 97, 105, 114, 115, 58])
+        && contains_in_pages(pages, [116, 121, 112, 101, 100, 32, 114, 101, 99, 111, 114, 100, 32, 99, 111, 110, 116, 97, 105, 110, 115, 32, 97, 32, 109, 97, 108, 102, 111, 114, 109, 101, 100, 32, 102, 105, 101, 108, 100, 32, 112, 97, 105, 114])
+        && contains_in_pages(pages, [116, 121, 112, 101, 100, 32, 114, 101, 99, 111, 114, 100, 32, 99, 111, 110, 116, 97, 105, 110, 115, 32, 100, 117, 112, 108, 105, 99, 97, 116, 101, 32, 102, 105, 101, 108, 100]);
+    return from_assertion(equals_bool(true, ok, 8105));
+}
+
+test abi_validation_and_stale_identity_refusal() -> (result: TestResult) {
+    let base: hb.AbiDoc = sample_abi();
+    let bad_schema: hb.AbiDoc = hb.validate_abi(hb.AbiDoc { ..base, schema_version: [57, 46, 57] });
+    let missing_iid: hb.AbiDoc = hb.validate_abi(hb.AbiDoc { ..base, interface_identity: [] });
+    let id1: [byte; 64] = hb.compute_binding_identity(base, true);
+    let changed: hb.AbiDoc = hb.AbiDoc { ..base, interface_identity: [98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98, 98] };
+    let id2: [byte; 64] = hb.compute_binding_identity(changed, true);
+    let id_py: [byte; 64] = hb.compute_binding_identity(base, false);
+    let ok: bool = !bad_schema.valid && !missing_iid.valid && id1 != id2 && id1 != id_py;
+    return from_assertion(equals_bool(true, ok, 8106));
+}

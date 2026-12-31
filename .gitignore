@@ -10,3 +10,7 @@ integration/forge/generated/
 workspace/
 __pycache__/
 *.py[cod]
+
+# Native application caches
+**/.mncs/cache/
+.mncs/cache/

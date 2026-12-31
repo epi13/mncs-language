@@ -1,0 +1,11 @@
+mncs 0.19;
+module language.launcher;
+use mncs.std.application.v1 as app;
+
+// Gen-10 resolves only names in the launcher's fixed route table.
+fn main(ctx: ApplicationContext) -> (result: ApplicationExit) {
+    if ctx.argv_count != 1 || ctx.argv.len < 1 {
+        return app.failure([76, 97, 110, 103, 117, 97, 103, 101, 32, 114, 111, 117, 116, 101, 32, 114, 101, 113, 117, 105, 114, 101, 100], 2);
+    }
+    return app.success(ctx.argv[0]);
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "language.frozen_experiment",
+  "source": "frozen_experiment.mncs",
+  "module": "language.frozen_experiment",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "."
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "compiler"
+  ]
+}

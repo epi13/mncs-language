@@ -1,0 +1,73 @@
+mncs 0.19;
+
+// Native MNCS replacement for examples/fabric/run_frozen_experiment.py.
+// Invokes `mncs experiment execute <backend-artifact.json> <corpus.json>`
+// via explicit process_run capability and emits the validated result JSON.
+module language.frozen_experiment;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+
+record PagedApplicationExit {
+    stdout: [[byte; up_to 4096]; up_to 1024],
+    stderr: [byte; up_to 1024],
+    exit_code: i64
+}
+
+fn invoke(program: [byte; up_to 1024], cwd: [byte; up_to 1024], args: [[byte; up_to 1024]; up_to 256]) -> (result: ProcessCapture)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    let request: ProcessRequest = ProcessRequest {
+        program: program,
+        current_dir: cwd,
+        argv: args,
+        argv_count: args.len,
+        environment: [],
+        environment_count: 0,
+        resources: ProcessResourceEnvelope {
+            memory_high_bytes: 0,
+            memory_max_bytes: 0,
+            swap_max_bytes: 0,
+            has_swap_max: false,
+            process_max: 0
+        },
+        stdin: [],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 4194304,
+        stderr_limit: 4096,
+        deadline_ms: 30000
+    };
+    return process_run(request);
+}
+
+fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    if ctx.argv_count != ctx.argv.len || ctx.argv.len < 3 {
+        return PagedApplicationExit {
+            stdout: [],
+            stderr: [117, 115, 97, 103, 101, 58, 32, 114, 117, 110, 45, 102, 114, 111, 122, 101, 110, 45, 101, 120, 112, 101, 114, 105, 109, 101, 110, 116, 32, 60, 109, 110, 99, 115, 62, 32, 60, 97, 114, 116, 105, 102, 97, 99, 116, 62, 32, 60, 99, 111, 114, 112, 117, 115, 62],
+            exit_code: 2
+        };
+    }
+    let res: ProcessCapture = invoke(
+        ctx.argv[0],
+        ctx.current_dir,
+        [[101, 120, 112, 101, 114, 105, 109, 101, 110, 116], [101, 120, 101, 99, 117, 116, 101], ctx.argv[1], ctx.argv[2]]
+    );
+    if !res.has_exit_code || res.exit_code != 0 || res.timed_out || res.stdout_truncated || res.stdout.len == 0 {
+        return PagedApplicationExit {
+            stdout: [],
+            stderr: [102, 114, 111, 122, 101, 110, 32, 101, 120, 112, 101, 114, 105, 109, 101, 110, 116, 32, 101, 120, 101, 99, 117, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100],
+            exit_code: 1
+        };
+    }
+    return PagedApplicationExit {
+        stdout: res.stdout,
+        stderr: [],
+        exit_code: 0
+    };
+}
