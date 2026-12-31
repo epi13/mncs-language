@@ -26,10 +26,10 @@ capacities. The binding therefore owns the transport spelling without
 duplicating the language's semantic policy.
 
 Python bindings invoke `mncs call`. Rust bindings use
-`mncs-embed::Session` for typed calls. Compound nominal values use owned JSON. Both targets convert returned
-record field pairs into typed input maps when a record is passed to another
-call, including records inside sequences. They reject malformed and duplicate
-field pairs before making the call.
+`mncs-embed::Session` for typed calls. Records generate frozen Python dataclasses and Rust structs. Finite types
+generate enums. Both targets support nominal values in collections and
+normalize returned record field pairs for subsequent calls. Malformed
+and duplicate field pairs are rejected.
 
 
 ## Generate from compiler metadata
@@ -42,6 +42,8 @@ bin/mncs-language host-bindings rust target/views.json > target/views.rs
 ```
 
 The native reader accepts the compiler's schema 0.1 function map with
-`mncs.typed-call/1` and one output per callable. Keep generated host
+`mncs.typed-call/1` and up to 16 outputs per callable. A single result is returned directly.
+Multiple results use typed tuples in declaration order. Both targets check
+the response arity before decoding. Keep generated host
 artifacts in a disposable output directory. They are interoperability
 outputs and are never used to implement Language tooling.

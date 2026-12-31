@@ -39,7 +39,7 @@ record FunctionDef {
     declaring_module: [byte; up_to 128],
     input_names: [[byte; up_to 128]; up_to 16],
     inputs: [TypeDesc; up_to 16],
-    outputs: [TypeDesc; up_to 4]
+    outputs: [TypeDesc; up_to 16]
 }
 
 record AbiDoc {
@@ -66,7 +66,7 @@ fn validate_abi(abi: AbiDoc) -> (result: AbiDoc) {
 fn compute_binding_identity(abi: AbiDoc, is_rust: bool) -> (result: [byte; 64]) {
     let w0: pw.PagedWriter = pw.open();
     let lang_tag: [byte; up_to 4096] = select(is_rust, [114, 117, 115, 116], [112, 121, 116, 104, 111, 110]);
-    let w1: pw.PagedWriter = pw.append_bytes(w0, [109, 110, 99, 115, 45, 104, 111, 115, 116, 45, 98, 105, 110, 100, 105, 110, 103, 115, 47, 48, 46, 52, 124]);
+    let w1: pw.PagedWriter = pw.append_bytes(w0, [109, 110, 99, 115, 45, 104, 111, 115, 116, 45, 98, 105, 110, 100, 105, 110, 103, 115, 47, 48, 46, 53, 124]);
     let w2: pw.PagedWriter = pw.append_bytes(w1, lang_tag);
     let w3: pw.PagedWriter = pw.put_byte(w2, 124);
     let mod_v: [byte; up_to 4096] = abi.module_name;
@@ -207,7 +207,7 @@ fn write_py_header(w: pw.PagedWriter, abi: AbiDoc, cid: [byte; 64]) -> (result: 
     let w10: pw.PagedWriter = pw.append_line(w9, [102, 114, 111, 109, 32, 112, 97, 116, 104, 108, 105, 98, 32, 105, 109, 112, 111, 114, 116, 32, 80, 97, 116, 104]);
     let w11: pw.PagedWriter = pw.append_line(w10, [102, 114, 111, 109, 32, 116, 121, 112, 105, 110, 103, 32, 105, 109, 112, 111, 114, 116, 32, 65, 110, 121]);
     let w12: pw.PagedWriter = pw.put_byte(w11, 10);
-    let w13: pw.PagedWriter = pw.append_line(w12, [71, 69, 78, 69, 82, 65, 84, 79, 82, 95, 86, 69, 82, 83, 73, 79, 78, 32, 61, 32, 39, 109, 110, 99, 115, 45, 104, 111, 115, 116, 45, 98, 105, 110, 100, 105, 110, 103, 115, 47, 48, 46, 52, 39]);
+    let w13: pw.PagedWriter = pw.append_line(w12, [71, 69, 78, 69, 82, 65, 84, 79, 82, 95, 86, 69, 82, 83, 73, 79, 78, 32, 61, 32, 39, 109, 110, 99, 115, 45, 104, 111, 115, 116, 45, 98, 105, 110, 100, 105, 110, 103, 115, 47, 48, 46, 53, 39]);
     let w14: pw.PagedWriter = pw.append_line(pw.append_bytes(pw.append_bytes(w13, [77, 79, 68, 85, 76, 69, 95, 73, 68, 69, 78, 84, 73, 84, 89, 32, 61, 32, 39]), mod_v), [39]);
     let w15: pw.PagedWriter = pw.append_line(pw.append_bytes(pw.append_bytes(w14, [73, 78, 84, 69, 82, 70, 65, 67, 69, 95, 73, 68, 69, 78, 84, 73, 84, 89, 32, 61, 32, 39]), iid_v), [39]);
     let w16: pw.PagedWriter = pw.append_line(pw.append_bytes(pw.append_bytes(w15, [84, 89, 80, 69, 68, 95, 67, 65, 76, 76, 95, 83, 67, 72, 69, 77, 65, 95, 86, 69, 82, 83, 73, 79, 78, 32, 61, 32, 39]), tcs), [39]);
@@ -318,9 +318,6 @@ fn write_py_runtime(w: pw.PagedWriter) -> (result: pw.PagedWriter) {
 }
 
 fn write_py_one_function(wf: pw.PagedWriter, default_mod: [byte; up_to 128], f: FunctionDef) -> (result: pw.PagedWriter) {
-    if f.outputs.len != 1 { return wf; }
-            let ret_desc: [byte; up_to 256] = py_descriptor(f.outputs[0]);
-            let ret_ann: [byte; up_to 256] = py_annotation(f.outputs[0]);
             let mname: [byte; up_to 128] = safe_ident(f.name);
             let decl_mod: [byte; up_to 128] = select(f.declaring_module.len > 0, f.declaring_module, default_mod);
             let d1: pw.PagedWriter = pw.append_bytes(wf, [32, 32, 32, 32, 100, 101, 102, 32]);
@@ -337,8 +334,7 @@ fn write_py_one_function(wf: pw.PagedWriter, default_mod: [byte; up_to 128], f: 
                 let p3: pw.PagedWriter = pw.append_bytes(p2, [58, 32]);
                 next wp = pw.append_bytes(p3, pann_v);
             }
-            let ret_ann_v: [byte; up_to 4096] = ret_ann;
-            let d4: pw.PagedWriter = pw.append_line(pw.append_bytes(pw.append_bytes(wp, [41, 32, 45, 62, 32]), ret_ann_v), [58]);
+            let d4: pw.PagedWriter = pw.append_line(outputs(pw.append_bytes(wp,[41,32,45,62,32]),f,false),[58]);
             let dm_v: [byte; up_to 4096] = decl_mod;
             let fn_v: [byte; up_to 4096] = f.name;
             let c1: pw.PagedWriter = pw.append_bytes(d4, [32, 32, 32, 32, 32, 32, 32, 32, 114, 101, 115, 112, 111, 110, 115, 101, 32, 61, 32, 115, 101, 108, 102, 46, 95, 99, 97, 108, 108, 40, 39]);
@@ -352,10 +348,7 @@ fn write_py_one_function(wf: pw.PagedWriter, default_mod: [byte; up_to 128], f: 
                 next wa = pw.append_bytes(pw.append_bytes(wa, [44, 32]), aname_v);
             }
             let c6: pw.PagedWriter = pw.append_line(wa, [41]);
-            let ret_desc_v: [byte; up_to 4096] = ret_desc;
-            let c7: pw.PagedWriter = pw.append_line(pw.append_bytes(pw.append_bytes(c6, [32, 32, 32, 32, 32, 32, 32, 32, 114, 101, 116, 117, 114, 110, 32, 95, 100, 101, 99, 111, 100, 101, 40, 39]), ret_desc_v), [39, 44, 32, 114, 101, 115, 112, 111, 110, 115, 101, 91, 39, 114, 101, 116, 117, 114, 110, 101, 100, 39, 93, 91, 48, 93, 41]);
-            return pw.put_byte(c7, 10);
-
+            return py_return(c6,f);
 }
 
 fn write_py_binding_class(w: pw.PagedWriter, abi: AbiDoc) -> (result: pw.PagedWriter) {
@@ -411,7 +404,10 @@ fn render_python(abi: AbiDoc) -> (result: pw.PagedWriter) {
     let cid: [byte; 64] = compute_binding_identity(checked, false);
     let w1: pw.PagedWriter = write_py_header(pw.open(), checked, cid);
     let w2: pw.PagedWriter = write_py_runtime(w1);
-    return write_py_binding_class(w2, checked);
+    iterate i over checked.composites carrying defs: pw.PagedWriter = w2 {
+        next defs = py_decl(defs,checked.composites[i]);
+    }
+    return write_py_binding_class(defs, checked);
 }
 
 fn rust_elem_type(kind: u64, name: [byte; up_to 128]) -> (result: [byte; up_to 128]) {
@@ -526,7 +522,7 @@ fn write_rust_header(w: pw.PagedWriter, abi: AbiDoc, cid: [byte; 64]) -> (result
     let w3: pw.PagedWriter = pw.append_line(w2, [117, 115, 101, 32, 109, 110, 99, 115, 95, 101, 109, 98, 101, 100, 58, 58, 123, 67, 97, 108, 108, 79, 112, 116, 105, 111, 110, 115, 44, 32, 69, 109, 98, 101, 100, 69, 114, 114, 111, 114, 44, 32, 83, 101, 115, 115, 105, 111, 110, 125, 59]);
     let w4: pw.PagedWriter = pw.append_line(w3, [117, 115, 101, 32, 115, 101, 114, 100, 101, 95, 106, 115, 111, 110, 58, 58, 123, 106, 115, 111, 110, 44, 32, 77, 97, 112, 44, 32, 86, 97, 108, 117, 101, 125, 59]);
     let w5: pw.PagedWriter = pw.put_byte(w4, 10);
-    let w6: pw.PagedWriter = pw.append_line(w5, [112, 117, 98, 32, 99, 111, 110, 115, 116, 32, 71, 69, 78, 69, 82, 65, 84, 79, 82, 95, 86, 69, 82, 83, 73, 79, 78, 58, 32, 38, 115, 116, 114, 32, 61, 32, 34, 109, 110, 99, 115, 45, 104, 111, 115, 116, 45, 98, 105, 110, 100, 105, 110, 103, 115, 47, 48, 46, 52, 34, 59]);
+    let w6: pw.PagedWriter = pw.append_line(w5, [112, 117, 98, 32, 99, 111, 110, 115, 116, 32, 71, 69, 78, 69, 82, 65, 84, 79, 82, 95, 86, 69, 82, 83, 73, 79, 78, 58, 32, 38, 115, 116, 114, 32, 61, 32, 34, 109, 110, 99, 115, 45, 104, 111, 115, 116, 45, 98, 105, 110, 100, 105, 110, 103, 115, 47, 48, 46, 53, 34, 59]);
     let w7: pw.PagedWriter = pw.append_line(pw.append_bytes(pw.append_bytes(w6, [112, 117, 98, 32, 99, 111, 110, 115, 116, 32, 77, 79, 68, 85, 76, 69, 95, 73, 68, 69, 78, 84, 73, 84, 89, 58, 32, 38, 115, 116, 114, 32, 61, 32, 34]), mod_v), [34, 59]);
     let w8: pw.PagedWriter = pw.append_line(pw.append_bytes(pw.append_bytes(w7, [112, 117, 98, 32, 99, 111, 110, 115, 116, 32, 73, 78, 84, 69, 82, 70, 65, 67, 69, 95, 73, 68, 69, 78, 84, 73, 84, 89, 58, 32, 38, 115, 116, 114, 32, 61, 32, 34]), iid_v), [34, 59]);
     let w9: pw.PagedWriter = pw.append_line(pw.append_bytes(pw.append_bytes(w8, [112, 117, 98, 32, 99, 111, 110, 115, 116, 32, 84, 89, 80, 69, 68, 95, 67, 65, 76, 76, 95, 83, 67, 72, 69, 77, 65, 95, 86, 69, 82, 83, 73, 79, 78, 58, 32, 38, 115, 116, 114, 32, 61, 32, 34]), tcs), [34, 59]);
@@ -613,8 +609,6 @@ fn write_rust_runtime(w: pw.PagedWriter) -> (result: pw.PagedWriter) {
 }
 
 fn write_rust_one_function(wf: pw.PagedWriter, default_mod: [byte; up_to 128], f: FunctionDef) -> (result: pw.PagedWriter) {
-    if f.outputs.len != 1 { return wf; }
-            let ret_ty: [byte; up_to 256] = rust_type(f.outputs[0]);
             let mname: [byte; up_to 128] = safe_ident(f.name);
             let decl_mod: [byte; up_to 128] = select(f.declaring_module.len > 0, f.declaring_module, default_mod);
             let mname_v: [byte; up_to 4096] = mname;
@@ -630,8 +624,7 @@ fn write_rust_one_function(wf: pw.PagedWriter, default_mod: [byte; up_to 128], f
                 let p3: pw.PagedWriter = pw.append_bytes(p2, [58, 32]);
                 next wp = pw.append_bytes(p3, pty_v);
             }
-            let ret_ty_v: [byte; up_to 4096] = ret_ty;
-            let d3: pw.PagedWriter = pw.append_line(pw.append_bytes(pw.append_bytes(wp, [44, 32, 111, 112, 116, 105, 111, 110, 115, 58, 32, 67, 97, 108, 108, 79, 112, 116, 105, 111, 110, 115, 41, 32, 45, 62, 32, 82, 101, 115, 117, 108, 116, 60]), ret_ty_v), [44, 32, 69, 109, 98, 101, 100, 69, 114, 114, 111, 114, 62, 32, 123]);
+            let d3: pw.PagedWriter = pw.append_line(outputs(pw.append_bytes(wp,[44,32,111,112,116,105,111,110,115,58,32,67,97,108,108,79,112,116,105,111,110,115,41,32,45,62,32,82,101,115,117,108,116,60]),f,true),[44,32,69,109,98,101,100,69,114,114,111,114,62,32,123]);
             let a1: pw.PagedWriter = pw.append_bytes(d3, [32, 32, 32, 32, 108, 101, 116, 32, 97, 114, 103, 117, 109, 101, 110, 116, 115, 32, 61, 32, 101, 110, 99, 111, 100, 101, 95, 97, 114, 103, 117, 109, 101, 110, 116, 115, 40]);
             let a2: pw.PagedWriter = select(f.inputs.len > 0, pw.append_bytes(a1, [118, 101, 99, 33, 91]), pw.append_bytes(a1, [86, 101, 99, 58, 58, 60, 86, 97, 108, 117, 101, 62, 58, 58, 110, 101, 119, 40, 41]));
             iterate k over f.inputs carrying wa: pw.PagedWriter = a2 {
@@ -648,13 +641,7 @@ fn write_rust_one_function(wf: pw.PagedWriter, default_mod: [byte; up_to 128], f
             let c3: pw.PagedWriter = pw.append_bytes(c2, [34, 44, 32, 34]);
             let c4: pw.PagedWriter = pw.append_bytes(c3, fn_v);
             let c5: pw.PagedWriter = pw.append_line(c4, [34, 44, 32, 38, 97, 114, 103, 117, 109, 101, 110, 116, 115, 44, 32, 111, 112, 116, 105, 111, 110, 115, 41, 63, 59]);
-            let c6: pw.PagedWriter = pw.append_line(c5, [32, 32, 32, 32, 108, 101, 116, 32, 118, 97, 108, 117, 101, 32, 61, 32, 114, 101, 116, 117, 114, 110, 101, 100, 95, 118, 97, 108, 117, 101, 40, 38, 111, 117, 116, 112, 117, 116, 41, 63, 59]);
-            let c7: pw.PagedWriter = pw.append_bytes(c6, [32, 32, 32, 32, 79, 107, 40]);
-            let c8: pw.PagedWriter = write_rust_decode(c7, f.outputs[0], [38, 118, 97, 108, 117, 101]);
-            let c9: pw.PagedWriter = pw.append_line(c8, [41]);
-            let c10: pw.PagedWriter = pw.append_line(c9, [125]);
-            return pw.put_byte(c10, 10);
-
+            return rs_return(c5,f);
 }
 
 fn write_rust_functions(w: pw.PagedWriter, abi: AbiDoc) -> (result: pw.PagedWriter) {
@@ -682,5 +669,108 @@ fn render_rust(abi: AbiDoc) -> (result: pw.PagedWriter) {
     let cid: [byte; 64] = compute_binding_identity(checked, true);
     let w1: pw.PagedWriter = write_rust_header(pw.open(), checked, cid);
     let w2: pw.PagedWriter = write_rust_runtime(w1);
-    return write_rust_functions(w2, checked);
+    iterate i over checked.composites carrying defs: pw.PagedWriter = w2 {
+        next defs = rs_decl(defs,checked.composites[i]);
+    }
+    return write_rust_functions(defs, checked);
+}
+
+fn py_decl(w: pw.PagedWriter, c: CompositeDef) -> (result: pw.PagedWriter) {
+    if c.is_finite {
+        let e: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(w,[99,108,97,115,115,32]),c.name),[40,69,110,117,109,41,58,10]);
+        iterate i over c.variants carrying enums: pw.PagedWriter = e {
+            next enums = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(enums,[32,32,32,32]),c.variants[i]),[32,61,32,34]),c.variants[i]),[34,10]);
+        }
+        return pw.put_byte(enums,10);
+    }
+    let header: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(w,[64,100,97,116,97,99,108,97,115,115,40,102,114,111,122,101,110,61,84,114,117,101,41,10,99,108,97,115,115,32]),c.name),[58,10]);
+    iterate i over c.fields carrying fields: pw.PagedWriter = header {
+        next fields = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(fields,[32,32,32,32]),c.fields[i].name),[58,32]),py_annotation(c.fields[i].desc)),[10]);
+    }
+    let enc: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(fields,[10,32,32,32,32,100,101,102,32,116,111,95,104,111,115,116,95,118,97,108,117,101,40,115,101,108,102,41,58,10,32,32,32,32,32,32,32,32,114,101,116,117,114,110,32,123,34,114,101,99,111,114,100,34,58,32,123,34,116,121,112,101,34,58,32,34]),c.name),[34,44,32,34,102,105,101,108,100,115,34,58,32,123,10]);
+    iterate i over c.fields carrying args: pw.PagedWriter = enc {
+        next args = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(args,[32,32,32,32,32,32,32,32,32,32,32,32,34]),c.fields[i].name),[34,58,32,95,101,110,99,111,100,101,40,115,101,108,102,46]),c.fields[i].name),[41,44,10]);
+    }
+    let dec: pw.PagedWriter = pw.append_bytes(args,[32,32,32,32,32,32,32,32,125,125,125,10,10,32,32,32,32,64,99,108,97,115,115,109,101,116,104,111,100,10,32,32,32,32,100,101,102,32,102,114,111,109,95,104,111,115,116,95,118,97,108,117,101,40,99,108,115,44,32,118,97,108,117,101,41,58,10,32,32,32,32,32,32,32,32,102,105,101,108,100,115,32,61,32,95,102,105,101,108,100,115,40,118,97,108,117,101,41,10,32,32,32,32,32,32,32,32,114,101,116,117,114,110,32,99,108,115,40,10]);
+    iterate i over c.fields carrying vals: pw.PagedWriter = dec {
+        next vals = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(vals,[32,32,32,32,32,32,32,32,32,32,32,32]),c.fields[i].name),[61,95,100,101,99,111,100,101,40,34]),py_descriptor(c.fields[i].desc)),[34,44,32,102,105,101,108,100,115,91,34]),c.fields[i].name),[34,93,41,44,10]);
+    }
+    return pw.append_bytes(vals,[32,32,32,32,32,32,32,32,41,10,10]);
+}
+fn rs_decl(w: pw.PagedWriter, c: CompositeDef) -> (result: pw.PagedWriter) {
+    if c.is_finite {
+        let e: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(w,[35,91,97,108,108,111,119,40,110,111,110,95,99,97,109,101,108,95,99,97,115,101,95,116,121,112,101,115,41,93,10,35,91,100,101,114,105,118,101,40,67,108,111,110,101,44,32,67,111,112,121,44,32,68,101,98,117,103,44,32,80,97,114,116,105,97,108,69,113,44,32,69,113,41,93,10,112,117,98,32,101,110,117,109,32]),c.name),[32,123,10]);
+        iterate i over c.variants carrying enums: pw.PagedWriter = e {
+            next enums = pw.append_bytes(pw.append_bytes(pw.append_bytes(enums,[32,32,32,32]),c.variants[i]),[44,10]);
+        }
+        let enc: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(enums,[125,10,105,109,112,108,32,72,111,115,116,86,97,108,117,101,32,102,111,114,32]),c.name),[32,123,10,32,32,32,32,102,110,32,104,111,115,116,95,118,97,108,117,101,40,38,115,101,108,102,41,32,45,62,32,86,97,108,117,101,32,123,10,32,32,32,32,32,32,32,32,108,101,116,32,118,97,114,105,97,110,116,32,61,32,109,97,116,99,104,32,115,101,108,102,32,123,10]);
+        iterate i over c.variants carrying cases: pw.PagedWriter = enc {
+            next cases = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(cases,[32,32,32,32,32,32,32,32,32,32,32,32,83,101,108,102,58,58]),c.variants[i]),[32,61,62,32,34]),c.variants[i]),[34,44,10]);
+        }
+        let dec: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(cases,[32,32,32,32,32,32,32,32,125,59,10,32,32,32,32,32,32,32,32,106,115,111,110,33,40,123,34,102,105,110,105,116,101,34,58,123,34,116,121,112,101,34,58,34]),c.name),[34,44,34,118,97,114,105,97,110,116,34,58,118,97,114,105,97,110,116,125,125,41,10,32,32,32,32,125,10,125,10,105,109,112,108,32]),c.name),[32,123,10,32,32,32,32,102,110,32,102,114,111,109,95,104,111,115,116,95,118,97,108,117,101,40,118,97,108,117,101,58,32,38,86,97,108,117,101,41,32,45,62,32,82,101,115,117,108,116,60,83,101,108,102,44,32,69,109,98,101,100,69,114,114,111,114,62,32,123,10,32,32,32,32,32,32,32,32,109,97,116,99,104,32,102,105,110,105,116,101,95,118,97,114,105,97,110,116,40,118,97,108,117,101,41,63,32,123,10]);
+        iterate i over c.variants carrying arms: pw.PagedWriter = dec {
+            next arms = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(arms,[32,32,32,32,32,32,32,32,32,32,32,32,34]),c.variants[i]),[34,32,61,62,32,79,107,40,83,101,108,102,58,58]),c.variants[i]),[41,44,10]);
+        }
+        return pw.append_bytes(arms,[32,32,32,32,32,32,32,32,32,32,32,32,95,32,61,62,32,69,114,114,40,69,109,98,101,100,69,114,114,111,114,58,58,110,101,119,40,34,98,105,110,100,105,110,103,95,100,101,99,111,100,101,34,44,34,117,110,107,110,111,119,110,32,118,97,114,105,97,110,116,34,41,41,44,10,32,32,32,32,32,32,32,32,125,10,32,32,32,32,125,10,125,10,10]);
+    }
+    let header: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(w,[35,91,100,101,114,105,118,101,40,67,108,111,110,101,44,32,68,101,98,117,103,44,32,80,97,114,116,105,97,108,69,113,41,93,10,112,117,98,32,115,116,114,117,99,116,32]),c.name),[32,123,10]);
+    iterate i over c.fields carrying fields: pw.PagedWriter = header {
+        next fields = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(fields,[32,32,32,32,112,117,98,32]),c.fields[i].name),[58,32]),rust_type(c.fields[i].desc)),[44,10]);
+    }
+    let enc: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(fields,[125,10,105,109,112,108,32,72,111,115,116,86,97,108,117,101,32,102,111,114,32]),c.name),[32,123,10,32,32,32,32,102,110,32,104,111,115,116,95,118,97,108,117,101,40,38,115,101,108,102,41,32,45,62,32,86,97,108,117,101,32,123,10,32,32,32,32,32,32,32,32,108,101,116,32,109,117,116,32,102,105,101,108,100,115,32,61,32,77,97,112,58,58,110,101,119,40,41,59,10]);
+    iterate i over c.fields carrying args: pw.PagedWriter = enc {
+        let a: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(args,[32,32,32,32,32,32,32,32,108,101,116,32,102,105,101,108,100,32,61,32,115,101,108,102,46]),c.fields[i].name),[46,99,108,111,110,101,40,41,59,10,32,32,32,32,32,32,32,32,102,105,101,108,100,115,46,105,110,115,101,114,116,40,34]),c.fields[i].name),[34,46,116,111,95,111,119,110,101,100,40,41,44,32]);
+        let b: pw.PagedWriter = write_rust_encode(a,c.fields[i].desc,[102,105,101,108,100]);
+        next args = pw.append_bytes(b,[41,59,10]);
+    }
+    let dec: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(args,[32,32,32,32,32,32,32,32,106,115,111,110,33,40,123,34,114,101,99,111,114,100,34,58,123,34,116,121,112,101,34,58,34]),c.name),[34,44,34,102,105,101,108,100,115,34,58,102,105,101,108,100,115,125,125,41,10,32,32,32,32,125,10,125,10,105,109,112,108,32]),c.name),[32,123,10,32,32,32,32,102,110,32,102,114,111,109,95,104,111,115,116,95,118,97,108,117,101,40,118,97,108,117,101,58,32,38,86,97,108,117,101,41,32,45,62,32,82,101,115,117,108,116,60,83,101,108,102,44,32,69,109,98,101,100,69,114,114,111,114,62,32,123,10,32,32,32,32,32,32,32,32,108,101,116,32,102,105,101,108,100,115,32,61,32,114,101,99,111,114,100,95,102,105,101,108,100,115,40,118,97,108,117,101,41,63,59,10,32,32,32,32,32,32,32,32,79,107,40,83,101,108,102,32,123,10]);
+    iterate i over c.fields carrying vals: pw.PagedWriter = dec {
+        let a: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(pw.append_bytes(vals,[32,32,32,32,32,32,32,32,32,32,32,32]),c.fields[i].name),[58,32,123,32,108,101,116,32,102,105,101,108,100,32,61,32,102,105,101,108,100,115,46,103,101,116,40,34]),c.fields[i].name),[34,41,46,111,107,95,111,114,95,101,108,115,101,40,124,124,32,69,109,98,101,100,69,114,114,111,114,58,58,110,101,119,40,34,98,105,110,100,105,110,103,95,100,101,99,111,100,101,34,44,34,109,105,115,115,105,110,103,32,102,105,101,108,100,34,41,41,63,59,32]);
+        let b: pw.PagedWriter = write_rust_decode(a,c.fields[i].desc,[102,105,101,108,100]);
+        next vals = pw.append_bytes(b,[32,125,44,10]);
+    }
+    return pw.append_bytes(vals,[32,32,32,32,32,32,32,32,125,41,10,32,32,32,32,125,10,125,10,10]);
+}
+fn outputs(w: pw.PagedWriter, f: FunctionDef, rust: bool) -> (result: pw.PagedWriter) {
+    let tuple: bool = f.outputs.len != 1;
+    if f.outputs.len == 0 { return pw.append_bytes(w,select(rust,[40,41],[78,111,110,101])); }
+    let start: pw.PagedWriter = select(tuple,pw.append_bytes(w,select(rust,[40],[116,117,112,108,101,91])),w);
+    iterate i over f.outputs carrying buf: pw.PagedWriter = start {
+        let sep: pw.PagedWriter = select(i>0,pw.append_bytes(buf,[44,32]),buf);
+        let label: [byte; up_to 4096] = select(rust,rust_type(f.outputs[i]),py_annotation(f.outputs[i]));
+        next buf = pw.append_bytes(sep,label);
+    }
+    return select(tuple,pw.put_byte(buf,select(rust,41,93)),buf);
+}
+fn py_return(w: pw.PagedWriter, f: FunctionDef) -> (result: pw.PagedWriter) {
+    let a: pw.PagedWriter = pw.append_bytes(w,[32,32,32,32,32,32,32,32,118,97,108,117,101,115,32,61,32,114,101,115,112,111,110,115,101,91,34,114,101,116,117,114,110,101,100,34,93,10,32,32,32,32,32,32,32,32,105,102,32,108,101,110,40,118,97,108,117,101,115,41,32,33,61,32]);
+    let b: pw.PagedWriter = pw.put_u64(a,f.outputs.len);
+    let c: pw.PagedWriter = pw.append_bytes(b,[58,10,32,32,32,32,32,32,32,32,32,32,32,32,114,97,105,115,101,32,66,105,110,100,105,110,103,69,114,114,111,114,40,34,119,114,111,110,103,32,114,101,116,117,114,110,32,97,114,105,116,121,34,41,10,32,32,32,32,32,32,32,32,114,101,116,117,114,110,32]);
+    if f.outputs.len == 0 { return pw.append_bytes(c,[78,111,110,101,10,10]); }
+    iterate i over f.outputs carrying buf: pw.PagedWriter = c {
+        let sep: pw.PagedWriter = select(i>0,pw.append_bytes(buf,[44,32]),buf);
+        let d: pw.PagedWriter = pw.append_bytes(pw.append_bytes(pw.append_bytes(sep,[95,100,101,99,111,100,101,40,34]),py_descriptor(f.outputs[i])),[34,44,32,118,97,108,117,101,115,91]);
+        let e: pw.PagedWriter = pw.put_u64(d,i);
+        next buf = pw.append_bytes(e,[93,41]);
+    }
+    return pw.append_bytes(buf,[10,10]);
+}
+fn rs_return(w: pw.PagedWriter, f: FunctionDef) -> (result: pw.PagedWriter) {
+    let a: pw.PagedWriter = pw.append_bytes(w,[32,32,32,32,105,102,32,111,117,116,112,117,116,46,115,116,97,116,117,115,32,33,61,32,34,114,101,116,117,114,110,101,100,34,32,124,124,32,111,117,116,112,117,116,46,114,101,116,117,114,110,101,100,46,108,101,110,40,41,32,33,61,32]);
+    let b: pw.PagedWriter = pw.put_u64(a,f.outputs.len);
+    let c: pw.PagedWriter = pw.append_bytes(b,[32,123,32,114,101,116,117,114,110,32,69,114,114,40,69,109,98,101,100,69,114,114,111,114,58,58,110,101,119,40,34,98,105,110,100,105,110,103,95,99,97,108,108,34,44,34,117,110,101,120,112,101,99,116,101,100,32,114,101,116,117,114,110,32,115,116,97,116,117,115,32,111,114,32,97,114,105,116,121,34,41,41,59,32,125,10]);
+    if f.outputs.len == 1 {
+        let d: pw.PagedWriter = pw.append_bytes(c,[32,32,32,32,108,101,116,32,118,97,108,117,101,32,61,32,114,101,116,117,114,110,101,100,95,118,97,108,117,101,40,38,111,117,116,112,117,116,41,63,59,10,32,32,32,32,79,107,40]);
+        let e: pw.PagedWriter = write_rust_decode(d,f.outputs[0],[38,118,97,108,117,101]);
+        return pw.append_bytes(e,[41,10,125,10,10]);
+    }
+    let d: pw.PagedWriter = pw.append_bytes(c,[32,32,32,32,79,107,40,40,10]);
+    iterate i over f.outputs carrying buf: pw.PagedWriter = d {
+        let start: pw.PagedWriter = pw.append_bytes(buf,[32,32,32,32,32,32,32,32,123,32,108,101,116,32,118,97,108,117,101,32,61,32,115,101,114,100,101,95,106,115,111,110,58,58,116,111,95,118,97,108,117,101,40,38,111,117,116,112,117,116,46,114,101,116,117,114,110,101,100,91]);
+        let pos: pw.PagedWriter = pw.put_u64(start,i);
+        let e: pw.PagedWriter = pw.append_bytes(pos,[93,41,46,109,97,112,95,101,114,114,40,124,101,114,114,111,114,124,32,69,109,98,101,100,69,114,114,111,114,58,58,110,101,119,40,34,98,105,110,100,105,110,103,95,100,101,99,111,100,101,34,44,101,114,114,111,114,46,116,111,95,115,116,114,105,110,103,40,41,41,41,63,59,32]);
+        let item: pw.PagedWriter = write_rust_decode(e,f.outputs[i],[38,118,97,108,117,101]);
+        next buf = pw.append_bytes(item,[32,125,44,10]);
+    }
+    return pw.append_bytes(buf,[32,32,32,32,41,41,10,125,10,10]);
 }
