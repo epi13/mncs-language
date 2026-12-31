@@ -93,6 +93,16 @@ jobs:
           "$MNCS_BIN" run-launcher bin/mncs-language host-bindings rust target/views.json > target/views.rs
           grep -Fq 'def slice02(' target/views.py
           grep -Fq 'pub fn slice02(' target/views.rs
+          "$MNCS_BIN" abi examples/source/abi-unsigned-records.mncs > target/records.json
+          "$MNCS_BIN" run-launcher bin/mncs-language host-bindings python target/records.json > target/records.py
+          "$MNCS_BIN" run-launcher bin/mncs-language host-bindings rust target/records.json > target/records.rs
+          grep -Fq 'def identity_pair(' target/records.py
+          grep -Fq 'pub fn identity_pair(' target/records.rs
+          jq -b '.interface_identity = "invalid"' target/records.json > target/invalid.json
+          if "$MNCS_BIN" run-launcher bin/mncs-language host-bindings python target/invalid.json; then
+            echo "Invalid ABI identity was accepted" >&2
+            exit 1
+          fi
           if [ "$RUNNER_OS" = Linux ]; then
             "$MNCS_BIN" run-launcher bin/mncs-language test-process-lifecycle
           fi

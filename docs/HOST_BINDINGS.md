@@ -26,9 +26,10 @@ capacities. The binding therefore owns the transport spelling without
 duplicating the language's semantic policy.
 
 Python bindings invoke `mncs call`. Rust bindings use
-`mncs-embed::Session` for typed calls. Compound nominal values use the owned JSON transport. Neither
-binding owns semantic policy or family topology; they only provide typed host
-ergonomics around language-owned metadata.
+`mncs-embed::Session` for typed calls. Compound nominal values use owned JSON. Both targets convert returned
+record field pairs into typed input maps when a record is passed to another
+call, including records inside sequences. They reject malformed and duplicate
+field pairs before making the call.
 
 
 ## Generate from compiler metadata
