@@ -7,8 +7,8 @@
   "extended": false,
   "newline": false,
   "vectors": [
-    {"label":"trunc-5","target":"entry_trunc","args":[{"kind":"i64","data":[5]}],"want":[{"kind":"i64","data":[5]}],"status":"","effect_name":""},
-    {"label":"min-3-7","target":"entry_min","args":[{"kind":"i64","data":[3]},{"kind":"i64","data":[7]}],"want":[{"kind":"i64","data":[3]}],"status":"","effect_name":""},
-    {"label":"exp-9","target":"entry_exp","args":[{"kind":"i64","data":[9]}],"want":[{"kind":"i64","data":[9]}],"status":"","effect_name":""}
+    {"label":"trunc-5","target":"entry_trunc","args":[{"kind":"i64","data":[5]}],"want":[],"status":"","effect_name":""},
+    {"label":"min-3-7","target":"entry_min","args":[{"kind":"i64","data":[3]},{"kind":"i64","data":[7]}],"want":[],"status":"","effect_name":""},
+    {"label":"exp-9","target":"entry_exp","args":[{"kind":"i64","data":[9]}],"want":[],"status":"","effect_name":""}
   ]
 }

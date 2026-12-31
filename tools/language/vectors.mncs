@@ -132,14 +132,143 @@ fn render_case(w: pw.PagedWriter, r: Recipe, v: Vector, n: u64) -> (result: pw.P
     }
     return line(effects(expected,v.effect_name),2*n,[125]);
 }
+// Binary64 expectations are computed from the operands, independently of
+// example entrypoints. Scaling by powers of two avoids decimal round trips.
+fn unpack(bits: u64) -> (result: f64) {
+    let magnitude: u64 = bits % 9223372036854775808;
+    let exp_field: u64 = magnitude / 4503599627370496;
+    let fraction: f64 = ((magnitude % 4503599627370496) as f64) / 4503599627370496.0;
+    let unit: f64 = select(exp_field == 0, fraction, 1.0 + fraction);
+    let exponent: u64 = select(exp_field == 0, 1, exp_field);
+    iterate i up_to 1024 carrying x: f64 = unit {
+        if i + exponent >= 1023 && i + 1023 >= exponent {
+            if bits > magnitude { return (0.0 - 1.0) * x; }
+            return x;
+        }
+        next x = x * select(exponent < 1023,0.5,2.0);
+    }
+    return x;
+}
+fn pack(x: f64, negative_zero: bool) -> (result: u64) {
+    let sign: u64 = select(x < 0.0 || (x == 0.0 && negative_zero),9223372036854775808,0);
+    if x == 0.0 { return sign; }
+    let magnitude: f64 = select(x < 0.0,0.0 - x,x);
+    iterate i up_to 1024 carrying y: f64 = magnitude {
+        if y >= 1.0 && y < 2.0 {
+            let base: u64 = select(magnitude < 1.0,1023 - i,1023 + i);
+            return sign + base * 4503599627370496 + (((y - 1.0) * 4503599627370496.0) as u64);
+        }
+        if i == 1022 && y < 1.0 { return sign + ((y * 4503599627370496.0) as u64); }
+        next y = y * select(y < 1.0,2.0,0.5);
+    }
+    return sign;
+}
+fn answer(v: Vector, kind: [byte; up_to 16], value: u64) -> (result: Vector) {
+    return Vector { ..v, want: [Cell { kind: kind, data: [value] }] };
+}
+fn real(v: Vector, x: f64) -> (result: Vector) {
+    return answer(v,[102,54,52],pack(x,false));
+}
+fn truth_value(v: Vector, test: bool) -> (result: Vector) {
+    return answer(v,[98,111,111,108],select(test,1,0));
+}
+fn trap(v: Vector) -> (result: Vector) {
+    return Vector { ..v, status: [114,117,110,116,105,109,101,95,102,97,105,108,117,114,101], want: [] };
+}
+fn numeric(v: Vector, trig: bool) -> (result: Vector) {
+    let t: [byte; up_to 96] = v.target;
+    if t == [109,97,105,110] {
+        if trig { return real(v,sin(0.5)+cos(0.5)); }
+        return real(v,3.5);
+    }
+    if t == [110,101,103,122,101,114,111] { return answer(v,[102,54,52],pack(0.0,true)); }
+    if t == [100,105,118,122,101,114,111] || t == [122,101,114,111,122,101,114,111] || t == [111,118,101,114,102,108,111,119] { return trap(v); }
+    if t == [116,105,110,121] || t == [117,110,100,101,114] || t == [117,110,100,101,114,95,116,111,95,122,101,114,111] || t == [98,105,103] {
+        let seed: f64 = select(t == [98,105,103],100000000000000000000.0,0.00000000000000000001);
+        let power: u64 = select(t == [116,105,110,121],0,select(t == [98,105,103],3,select(t == [117,110,100,101,114],4,5)));
+        iterate i up_to 5 carrying r: f64 = seed {
+            if i == power { return real(v,r); }
+            next r = r * r;
+        }
+        return real(v,r);
+    }
+    let a: u64 = v.args[0].data[0];
+    if t == [117,50,102] || t == [105,50,102] {
+        let f: f64 = (a as f64);
+        return real(v,select(v.args[0].kind == [105,54,52,45],0.0 - f,f));
+    }
+    if t == [101,110,116,114,121,95,116,114,117,110,99] || t == [101,110,116,114,121,95,101,120,112] { return Vector { ..v, want: [v.args[0]] }; }
+    if v.args[0].kind != [102,54,52] {
+        let b: u64 = v.args[1].data[0];
+        if t == [101,110,116,114,121,95,109,105,110] { return answer(v,[105,54,52],select(a < b,a,b)); }
+        if t == [101,110,116,114,121,95,109,105,110,109,111,100] { return answer(v,[105,54,52],a % b); }
+        if t == [101,110,116,114,121,95,103,101] { return truth_value(v,a >= b); }
+        if t == [101,110,116,114,121,95,119,114,97,112] { return answer(v,[117,54,52],a +% b); }
+        if t == [101,110,116,114,121,95,115,117,98] { return answer(v,[117,54,52],a - b); }
+        if t == [101,110,116,114,121,95,97,100,100] { return answer(v,[117,54,52],a + b); }
+        if t == [101,110,116,114,121,95,97,100,100,109] {
+            let m: u64 = v.args[2].data[0];
+            if a >= m - b { return answer(v,[117,54,52],a - (m - b)); }
+            return answer(v,[117,54,52],a + b);
+        }
+        return Vector { ..v, target: [] };
+    }
+    if a % 9223372036854775808 >= 9218868437227405312 { return trap(v); }
+    let x: f64 = unpack(a);
+    if t == [102,115,105,110] { return answer(v,[102,54,52],pack(sin(x),a == 9223372036854775808)); }
+    if t == [102,99,111,115] { return real(v,cos(x)); }
+    if t == [115,105,110,99,111,115] { return real(v,sin(x)+cos(x)); }
+    if t == [115,105,110,95,111,102,95,99,111,115] { return real(v,sin(cos(x))); }
+    if t == [112,121,116,104,97,103] { return real(v,sin(x)*sin(x)+cos(x)*cos(x)); }
+    if t == [102,99,104,97,105,110,101,100] { return real(v,x*x+x); }
+    if t == [102,50,117] {
+        if x < 0.0 || x >= 18446744073709551616.0 { return trap(v); }
+        return answer(v,[117,54,52],(x as u64));
+    }
+    if t == [102,50,105] {
+        if x < 0.0 - 9223372036854775808.0 || x >= 9223372036854775808.0 { return trap(v); }
+        if x <= 0.0 - 1.0 { return answer(v,[105,54,52,45],((0.0-x) as u64)); }
+        return answer(v,[105,54,52],(x as u64));
+    }
+    if t == [101,110,116,114,121,95,105,110,100,101,120,52] { return real(v,x+unpack(v.args[3].data[0])); }
+    if t == [101,110,116,114,121,95,108,111,99,97,108,54] || t == [101,110,116,114,121,95,102,50] || t == [101,110,116,114,121,95,102,52] || t == [101,110,116,114,121,95,102,54] || t == [101,110,116,114,121,95,102,56] {
+        iterate j over v.args carrying total: f64 = 0.0 {
+            next total = total + unpack(v.args[j].data[0]);
+        }
+        return real(v,total);
+    }
+    let y: f64 = unpack(v.args[1].data[0]);
+    if t == [102,97,100,100] { return real(v,x+y); }
+    if t == [102,115,117,98] { return real(v,x-y); }
+    if t == [102,109,117,108] { return real(v,x*y); }
+    if t == [102,100,105,118] { return real(v,x/y); }
+    if t == [102,101,113] { return truth_value(v,x == y); }
+    if t == [102,110,101] { return truth_value(v,x != y); }
+    if t == [102,108,116] { return truth_value(v,x < y); }
+    if t == [102,103,116] { return truth_value(v,x > y); }
+    if t == [102,108,101] { return truth_value(v,x <= y); }
+    if t == [102,103,101] { return truth_value(v,x >= y); }
+    return Vector { ..v, target: [] };
+}
+
+fn derive(v: Vector, compute: bool, trig: bool) -> (result: Vector) {
+    if compute { return numeric(v,trig); }
+    return v;
+}
+
 fn generate(r: Recipe) -> (result: pw.PagedWriter) {
     let n: u64 = select(r.extended,2,1);
     let header: pw.PagedWriter = line(pw.put_byte(pw.open(),123),n,select(r.extended,[34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,32,34,48,46,50,34,44],[34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,32,34,48,46,49,34,44]));
     let name: pw.PagedWriter = quoted(line(header,n,[34,110,97,109,101,34,58,32]),r.name);
     let start: pw.PagedWriter = line(pw.put_byte(name,44),n,[34,99,97,115,101,115,34,58,32,91]);
     if r.vectors.len == 0 || r.budget == 0 { return pw.PagedWriter { ..start, ok: false }; }
+    let trig: bool = r.name == [115,116,97,103,101,45,99,50,45,116,114,105,103];
+    let compute: bool = trig || r.name == [115,116,97,103,101,45,99,49,45,102,108,111,97,116,45,97,114,105,116,104,109,101,116,105,99] || r.name == [112,114,101,115,115,117,114,101,45,117,54,52,45,104,105,103,104,98,105,116] || r.name == [112,114,101,115,115,117,114,101,45,115,121,109,98,111,108,45,104,121,103,105,101,110,101] || r.name == [112,114,101,115,115,117,114,101,45,102,54,52,45,97,114,114,97,121,115];
     iterate i over r.vectors carrying buf: pw.PagedWriter = start {
-        next buf = render_case(comma(buf,i),r,r.vectors[i],n);
+        let row: Vector = r.vectors[i];
+        let calculated: Vector = derive(row,compute,trig);
+        if calculated.target.len == 0 { return pw.PagedWriter { ..buf, ok: false }; }
+        next buf = render_case(comma(buf,i),r,calculated,n);
     }
     let end: pw.PagedWriter = line(buf,n,[93]);
     let props: pw.PagedWriter = select(r.extended,line(pw.put_byte(end,44),n,[34,112,114,111,112,101,114,116,105,101,115,34,58,32,91,93]),end);
