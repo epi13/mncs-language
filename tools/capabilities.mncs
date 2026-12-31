@@ -574,11 +574,16 @@ fn index_of(rows: [Keyed; up_to 128], name: [byte; up_to 128]) -> (result: u64) 
     }
     return idx;
 }
+// Boolean operands are evaluated eagerly. A missing key has no row to read.
+fn digest_changed(row: Keyed, other: [Keyed; up_to 128], j: u64) -> (result: bool) {
+    if j >= other.len { return false; }
+    return row.digest != other[j].digest;
+}
 fn changed(rows: [Keyed; up_to 128], other: [Keyed; up_to 128], existing: bool) -> (result: [[byte; up_to 128]; up_to 128]) {
     iterate i over rows carrying s: cat.Set = cat.empty() {
         let j: u64 = index_of(other,rows[i].name);
         let hit: bool = j < other.len;
-        let different: bool = hit && rows[i].digest != other[j].digest;
+        let different: bool = digest_changed(rows[i],other,j);
         next s = select(select(existing,different,!hit),cat.insert(s,rows[i].name),s);
     }
     return s.values[0..s.count];
@@ -618,15 +623,22 @@ fn missing(a: [[byte; up_to 128]; up_to 128], b: [[byte; up_to 128]; up_to 128])
 fn names_diff(a: [[byte; up_to 128]; up_to 128], b: [[byte; up_to 128]; up_to 128]) -> (result: Names) {
     return Names { added: missing(b,a), removed: missing(a,b) };
 }
+fn previous_exports(other: Table, j: u64) -> (result: [[byte; up_to 128]; up_to 256]) {
+    if j >= other.library_modules.len { return []; }
+    return other.library_modules[j].exports;
+}
 fn exported(s: List, m: ModuleView, other: Table, j: u64) -> (result: List) {
-    if j < other.library_modules.len && other.library_modules[j].inventory_identity == m.inventory_identity { return s; }
+    if j < other.library_modules.len {
+        if other.library_modules[j].inventory_identity == m.inventory_identity { return s; }
+    }
+    let prior: [[byte; up_to 128]; up_to 256] = previous_exports(other,j);
     let blank: [byte;256] = [0;256];
     let prefix: [byte;256] = replace(replace(copy_span(blank,0,m.module,0,m.module.len),m.module.len,58),m.module.len+1,58);
     let offset: u64 = m.module.len+2;
     iterate i over m.exports carrying out: List = s {
         let x: [byte; up_to 128] = m.exports[i];
         let label: [byte;256] = copy_span(prefix,offset,x,0,x.len);
-        let add: bool = j >= other.library_modules.len || !contains_name(other.library_modules[j].exports,x);
+        let add: bool = !contains_name(prior,x);
         next out = put_name(out,label[0..offset+x.len],add);
     }
     return out;

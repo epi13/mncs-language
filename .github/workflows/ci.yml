@@ -111,6 +111,28 @@ jobs:
           cmp docs/language-capability-deltas.json target/full-deltas.json
           cmp docs/language-capabilities.json target/full-index.json
 
+          # Exercise a module missing on either side of a transition in isolation.
+          if [ "$RUNNER_OS" = Linux ]; then
+            mkdir -p target/transition/target
+            git archive HEAD bin tools spec examples/source docs/language-capabilities.json docs/language-capability-deltas.json .mncs/stdlib-pin.json | tar x -C target/transition
+            git -C ../mncs-stdlib archive FETCH_HEAD library ':(exclude)library/core/bounds.mncs' | tar x -C target/transition
+            (
+              cd target/transition
+              export MNCS_STDLIB_BUNDLE="$PWD/target/test-bundle.json"
+              "$MNCS_BIN" bundle generate --library library --output "$MNCS_STDLIB_BUNDLE"
+              cp .mncs/stdlib-pin.json target/original-pin.json
+              jq --slurpfile bundle "$MNCS_STDLIB_BUNDLE" '.module_count=($bundle[0].modules|length) | .bundle_identity=$bundle[0].bundle_identity' target/original-pin.json > .mncs/stdlib-pin.json
+              "$MNCS_BIN" run-launcher bin/mncs-language capabilities rebuild-deltas library > target/removed.json
+              jq -e '.deltas[-1] | .modules.removed==["mncs.core.bounds.v1"] and (.exports.removed|index("mncs.core.bounds.v1::clamp_i64")!=null)' target/removed.json
+              "$MNCS_BIN" run-launcher bin/mncs-language capabilities rebuild-index library > target/reduced.json
+              mv target/removed.json docs/language-capability-deltas.json
+              mv target/reduced.json docs/language-capabilities.json
+              mv target/original-pin.json .mncs/stdlib-pin.json
+            )
+            (cd target/transition && "$MNCS_BIN" run-launcher bin/mncs-language capabilities rebuild-deltas ../../../mncs-stdlib/library) > target/restored.json
+            jq -e '.deltas[-1] | .modules.added==["mncs.core.bounds.v1"] and (.exports.added|index("mncs.core.bounds.v1::clamp_i64")!=null)' target/restored.json
+          fi
+
           "$MNCS_BIN" abi examples/source/abi-view-returns.mncs > target/views.json
           "$MNCS_BIN" run-launcher bin/mncs-language host-bindings python target/views.json > target/views.py
           "$MNCS_BIN" run-launcher bin/mncs-language host-bindings rust target/views.json > target/views.rs
