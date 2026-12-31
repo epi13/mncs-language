@@ -18,7 +18,7 @@
         "--grant-structured",
         "records",
         "--grant-fs",
-        "repo=.",
+        "repo=examples",
         "--grant-process",
         {
           "relative": "unset",

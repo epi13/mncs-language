@@ -55,6 +55,10 @@ jobs:
           export MNCS_TEST_ROOT="$(realpath ../mncs-test)"
           mkdir -p target
 
+          # Regression guard against reintroducing executable host code or duplicate library/
+          test ! -d library && test ! -d scripts && test ! -d projector && test ! -f Cargo.toml
+          test -z "$(git ls-files | grep -E '\.(py|rs)$')"
+
           "$MNCS_BIN" run-launcher bin/mncs-language check
           "$MNCS_BIN" run-launcher bin/mncs-language capabilities check
           "$MNCS_BIN" run-launcher bin/mncs-language corpora
