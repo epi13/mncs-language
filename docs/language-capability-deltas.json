@@ -10,44 +10,6 @@
         "added": [],
         "removed": []
       },
-      "current_content_identity": "sha256:21ab142c50872f29f2bdac3bb857763b56fc28971a9516935ba255d5b275c4d2",
-      "effects": {
-        "added": [],
-        "removed": []
-      },
-      "exports": {
-        "added": [],
-        "removed": []
-      },
-      "from_profile": "0.19",
-      "intrinsics": {
-        "added": [],
-        "changed": [],
-        "removed": []
-      },
-      "modules": {
-        "added": [],
-        "changed": [],
-        "removed": []
-      },
-      "previous_content_identity": "sha256:be7d9d665b8a7dd70c317a6885e0b5365e37c60cd9bc03448f5cb4d155272cf1",
-      "profiles": {
-        "added": [],
-        "changed": [],
-        "removed": []
-      },
-      "to_profile": "0.19"
-    },
-    {
-      "canonical_examples": {
-        "added": [],
-        "changed": [],
-        "removed": []
-      },
-      "capabilities": {
-        "added": [],
-        "removed": []
-      },
       "current_content_identity": "sha256:c88441c6887ac63216cfa7e1d12d2371d52f8998a08654571de9e0e1922b44d6",
       "effects": {
         "added": [],
@@ -717,9 +679,47 @@
         "removed": []
       },
       "to_profile": "0.19"
+    },
+    {
+      "canonical_examples": {
+        "added": [],
+        "changed": [],
+        "removed": []
+      },
+      "capabilities": {
+        "added": [],
+        "removed": []
+      },
+      "current_content_identity": "sha256:ab0f06bdbd43148b80cfbf75bcbc413f8800f38ac7571278bf01942cba6f37b2",
+      "effects": {
+        "added": [],
+        "removed": []
+      },
+      "exports": {
+        "added": [],
+        "removed": []
+      },
+      "from_profile": "0.19",
+      "intrinsics": {
+        "added": [],
+        "changed": [],
+        "removed": []
+      },
+      "modules": {
+        "added": [],
+        "changed": [],
+        "removed": []
+      },
+      "previous_content_identity": "sha256:2f65def6214e1d662635b08a3a6643dfde76ef41e3cdd283ea7367e47870f071",
+      "profiles": {
+        "added": [],
+        "changed": [],
+        "removed": []
+      },
+      "to_profile": "0.19"
     }
   ],
-  "history_identity": "sha256:84163290922b1b96814f52b207d130710220f95b1ee770f7129aa3b5179be7d4",
+  "history_identity": "sha256:7c2fdd2fd4f2ab19265a2576b1770d7bf1fadfc0f1f584d10ea09dd3221b624e",
   "retention": 8,
   "schema_version": "mncs.language-capability-deltas/1"
 }

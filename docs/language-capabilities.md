@@ -75,3 +75,17 @@ command verifies the previous journal and index before comparing them to
 a full rebuild. Recover prior history from Git if it is missing. An
 unchanged rebuild leaves history intact. CI compares both forms of
 generation against the committed documents.
+
+## Windows compiler inputs
+
+Gen-10 provides managed child processes on Linux. On Windows, the CI
+runner invokes the pinned compiler for bundle verification, bundle generation,
+language inventory and every declaration inventory. It passes the resulting
+JSON documents to the same MNCS tools with `--staged`. The generated
+bundle must match the pin, and both the incremental and full renders must
+match the committed files byte for byte.
+
+Use the staging commands in the Language workflow from a clean workspace.
+Keep the reports under the disposable target directory. A staged run depends
+on the runner producing those inputs from the selected checkout. Without
+the flag, the tools always launch the compiler themselves.

@@ -219,6 +219,37 @@ record Report {
 record Updates {
     rows: [CapExample; 16], count: u64, changed: [[byte; up_to 128]; 16], changes: u64, ok: bool
 }
+// Windows has no managed process provider. In staged mode the runner
+// supplies the compiler's original JSON under an explicit structured grant.
+record Staged { payload: [[byte; up_to 4096]; up_to 1024] }
+fn staged_input(path: [byte; up_to 1024]) -> (result: [[byte; up_to 4096]; up_to 1024])
+    capability records
+    effect structured_read authorized_by records
+{
+    let prefix: [byte;17] = [116,97,114,103,101,116,47,105,110,118,101,110,116,111,114,121,47];
+    let suffix: [byte;5] = [46,106,115,111,110];
+    let zeros: [byte;1024] = [0;1024];
+    let base: [byte;1024] = copy_span(zeros,0,prefix,0,17);
+    let full: [byte;1024] = copy_span(copy_span(base,17,path,0,path.len),17+path.len,suffix,0,5);
+    let item: Staged = structured_project(full[0..22+path.len],[109,110,99,115,46,99,111,109,112,105,108,101,114,45,105,110,112,117,116,47,49],[123,34,112,97,121,108,111,97,100,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+    return item.payload;
+}
+fn inventory(bin: [byte; up_to 1024], cwd: [byte; up_to 1024], path: [byte; up_to 1024], key: [byte; up_to 1024]) -> (result: [[byte; up_to 4096]; up_to 1024])
+    capability records
+    effect structured_read authorized_by records
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    if bin.len == 0 { return staged_input(key); }
+    if path.len == 0 {
+        let report: ProcessCapture = invoke(bin,cwd,[[108,97,110,103,117,97,103,101,45,105,110,118,101,110,116,111,114,121]]);
+        if !ran(report) { return []; }
+        return report.stdout;
+    }
+    let res: ProcessCapture = invoke(bin,cwd,[[100,101,99,108,97,114,97,116,105,111,110,45,105,110,118,101,110,116,111,114,121],path,[45,45,115,121,110,116,97,120,45,111,110,108,121]]);
+    if !ran(res) { return []; }
+    return res.stdout;
+}
 fn refresh_examples(bin: [byte; up_to 1024], cwd: [byte; up_to 1024], old: [CapExample; up_to 16],
     hashes: [byte; up_to 4096]) -> (result: Updates)
     capability compiler
@@ -231,10 +262,10 @@ fn refresh_examples(bin: [byte; up_to 1024], cwd: [byte; up_to 1024], old: [CapE
     iterate i over old carrying acc: Updates = state {
         let src: CapExample = old[i];
         let p: [byte; up_to 1024] = src.path;
-        let res: ProcessCapture = invoke(bin,cwd,[[100,101,99,108,97,114,97,116,105,111,110,45,105,110,118,101,110,116,111,114,121],p,[45,45,115,121,110,116,97,120,45,111,110,108,121]]);
-        if !ran(res) || res.stdout.len == 0 { return Updates { ..acc, ok: false }; }
-        let valid: bool = structured_decode(res.stdout,[47,118,97,108,105,100]);
-        let inv: Report = structured_decode(res.stdout,[47,105,110,118,101,110,116,111,114,121]);
+        let report: [[byte; up_to 4096]; up_to 1024] = inventory(bin,cwd,p,p);
+        if report.len == 0 { return Updates { ..acc, ok: false }; }
+        let valid: bool = structured_decode(report,[47,118,97,108,105,100]);
+        let inv: Report = structured_decode(report,[47,105,110,118,101,110,116,111,114,121]);
         if !valid || inv.inventory_identity.len != 71 { return Updates { ..acc, ok: false }; }
         let fresh: CapExample = CapExample { ..src, source_identity: digest_at(hashes,i+2),
             compiler_source_identity: inv.source_artifact_identity, profile: inv.source_profile,
@@ -432,11 +463,11 @@ fn add_source(s: Assembly, m: cat.Source, bin: [byte; up_to 1024], cwd: [byte; u
     let zeros: [byte;1024] = [0;1024];
     let dir: [byte;1024] = replace(copy_span(zeros,0,root,0,root.len),root.len,47);
     let path: [byte;1024] = copy_span(dir,root.len+1,m.path,0,m.path.len);
-    let res: ProcessCapture = invoke(bin,cwd,[[100,101,99,108,97,114,97,116,105,111,110,45,105,110,118,101,110,116,111,114,121],path[0..root.len+1+m.path.len],[45,45,115,121,110,116,97,120,45,111,110,108,121]]);
-    if !ran(res) { return Assembly { ..s, ok: false }; }
-    let valid: bool = structured_decode(res.stdout,[47,118,97,108,105,100]);
+    let report: [[byte; up_to 4096]; up_to 1024] = inventory(bin,cwd,path[0..root.len+1+m.path.len],m.path);
+    if report.len == 0 { return Assembly { ..s, ok: false }; }
+    let valid: bool = structured_decode(report,[47,118,97,108,105,100]);
     if !valid { return Assembly { ..s, ok: false }; }
-    let inv: cat.Inventory = structured_decode_project(res.stdout,[47,105,110,118,101,110,116,111,114,121],[123,34,99,97,108,108,97,98,108,101,115,46,42,46,101,102,102,101,99,116,115,46,42,46,103,114,97,110,116,95,110,97,109,101,34,58,34,99,97,112,97,98,105,108,105,116,121,34,125]);
+    let inv: cat.Inventory = structured_decode_project(report,[47,105,110,118,101,110,116,111,114,121],[123,34,99,97,108,108,97,98,108,101,115,46,42,46,101,102,102,101,99,116,115,46,42,46,103,114,97,110,116,95,110,97,109,101,34,58,34,99,97,112,97,98,105,108,105,116,121,34,125]);
     if inv.module != m.name || inv.source_profile != m.profile || m.content_sha256.len != 64 { return Assembly { ..s, ok: false }; }
     let f: cat.Facts = cat.facts(inv,m);
     let origin: ProvenanceItem = ProvenanceItem { path: f.path, kind: [108,105,98,114,97,114,121,95,109,111,100,117,108,101], source_identity: f.source_identity };
@@ -444,7 +475,7 @@ fn add_source(s: Assembly, m: cat.Source, bin: [byte; up_to 1024], cwd: [byte; u
     let modules: pw.PagedWriter = facts_document(select(i==0,s.modules,pw.put_byte(s.modules,44)),f);
     return Assembly { modules: modules, origins: origins, ok: origins.ok && modules.ok };
 }
-fn snapshot(live: ProcessCapture) -> (result: Snapshot)
+fn snapshot(live: [[byte; up_to 4096]; up_to 1024]) -> (result: Snapshot)
     capability journal
     effect fs_list authorized_by journal
     effect fs_read authorized_by journal
@@ -453,7 +484,7 @@ fn snapshot(live: ProcessCapture) -> (result: Snapshot)
 {
     let idx: u64 = find_entry([115,111,117,114,99,101,45,112,114,111,102,105,108,101,45,114,101,103,105,115,116,114,121,46,106,115,111,110]);
     let size: u64 = fs_entry_size_at(idx);
-    let facts: pw.PagedWriter = field(pw.open(),[123,34,102,97,99,116,115,34,58],live.stdout);
+    let facts: pw.PagedWriter = field(pw.open(),[123,34,102,97,99,116,115,34,58],live);
     iterate j up_to 64 carrying w: pw.PagedWriter = pw.append_bytes(facts,[44,34,114,101,103,105,115,116,114,121,34,58]) {
         let pos: u64 = j*4096;
         if pos >= size {
@@ -464,7 +495,7 @@ fn snapshot(live: ProcessCapture) -> (result: Snapshot)
     }
     return Snapshot { facts: [], registry: [] };
 }
-fn rebuild(bin: [byte; up_to 1024], cwd: [byte; up_to 1024], root: [byte; up_to 1024], live: ProcessCapture, pin: StdlibPin, hashes: [byte; up_to 4096]) -> (result: PagedApplicationExit)
+fn rebuild(bin: [byte; up_to 1024], cwd: [byte; up_to 1024], root: [byte; up_to 1024], live: [[byte; up_to 4096]; up_to 1024], pin: StdlibPin, hashes: [byte; up_to 4096]) -> (result: PagedApplicationExit)
     capability journal
     effect fs_list authorized_by journal
     effect fs_read authorized_by journal
@@ -487,8 +518,12 @@ fn rebuild(bin: [byte; up_to 1024], cwd: [byte; up_to 1024], root: [byte; up_to 
     let examples: Updates = refresh_examples(bin,cwd,guide.examples,hashes);
     if !examples.ok { return failure([99,97,110,111,110,105,99,97,108,32,101,120,97,109,112,108,101,32,105,110,118,101,110,116,111,114,121,32,102,97,105,108,101,100],1); }
     let bundle_path: [byte; up_to 1024] = [116,97,114,103,101,116,47,114,101,98,117,105,108,100,45,115,116,100,108,105,98,46,106,115,111,110];
-    let made: ProcessCapture = invoke(bin,cwd,[[98,117,110,100,108,101],[103,101,110,101,114,97,116,101],[45,45,108,105,98,114,97,114,121],root,[45,45,111,117,116,112,117,116],bundle_path]);
-    if !ran(made) { return failure([117,110,97,98,108,101,32,116,111,32,105,110,118,101,110,116,111,114,121,32,83,116,100,108,105,98,32,99,104,101,99,107,111,117,116],1); }
+    if bin.len > 0 {
+        let made: ProcessCapture = invoke(bin,cwd,[[98,117,110,100,108,101],[103,101,110,101,114,97,116,101],[45,45,108,105,98,114,97,114,121],root,[45,45,111,117,116,112,117,116],bundle_path]);
+        if !ran(made) { return failure([117,110,97,98,108,101,32,116,111,32,105,110,118,101,110,116,111,114,121,32,83,116,100,108,105,98,32,99,104,101,99,107,111,117,116],1); }
+
+    }
+
     let bundle: cat.Bundle = structured_read(bundle_path,[109,110,99,115,46,115,116,100,108,105,98,45,98,117,110,100,108,101,47,49]);
     if bundle.bundle_identity != pin.bundle_identity || bundle.modules.len != pin.module_count { return failure([83,116,100,108,105,98,32,99,104,101,99,107,111,117,116,32,100,105,102,102,101,114,115,32,102,114,111,109,32,112,105,110],1); }
     let a: ProvenanceItem = ProvenanceItem { kind: [115,116,100,108,105,98,95,98,117,110,100,108,101], path: [46,109,110,99,115,47,115,116,100,108,105,98,45,112,105,110,46,106,115,111,110], source_identity: pin.bundle_identity };
@@ -679,13 +714,15 @@ fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
     effect structured_read authorized_by records
     effect structured_write authorized_by records
 {
-    if ctx.argv_count != ctx.argv.len || (ctx.argv.len != 3 && ctx.argv.len != 4) {
+    if ctx.argv_count != ctx.argv.len || (ctx.argv.len < 3 || ctx.argv.len > 5) {
         return failure([117, 115, 97, 103, 101, 58, 32, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 32, 60, 99, 111, 109, 112, 105, 108, 101, 114, 45, 98, 105, 110, 62, 32, 60, 115, 116, 100, 108, 105, 98, 45, 98, 117, 110, 100, 108, 101, 62, 32, 60, 99, 104, 101, 99, 107, 62], 2);
     }
-    let compiler_bin: [byte; up_to 1024] = ctx.argv[0];
+    let staged: bool = ctx.argv[ctx.argv.len-1] == [45,45,115,116,97,103,101,100];
+    let argc: u64 = ctx.argv.len - select(staged,1,0);
+    let compiler_bin: [byte; up_to 1024] = select(staged,[],ctx.argv[0]);
     let bundle_path: [byte; up_to 1024] = ctx.argv[1];
     let action: [byte; up_to 1024] = ctx.argv[2];
-    if compiler_bin.len == 0 || compiler_bin == [117, 110, 115, 101, 116] {
+    if (!staged && compiler_bin.len == 0) || compiler_bin == [117, 110, 115, 101, 116] {
         return failure([77, 78, 67, 83, 95, 66, 73, 78, 32, 105, 115, 32, 114, 101, 113, 117, 105, 114, 101, 100], 2);
     }
     if bundle_path.len == 0 || bundle_path == [117, 110, 115, 101, 116] {
@@ -698,28 +735,37 @@ fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
 
     // 1. Verify pinned stdlib bundle
     let pin: StdlibPin = structured_read([46, 109, 110, 99, 115, 47, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 46, 106, 115, 111, 110], [109, 110, 99, 115, 46, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 47, 49]);
-    let verified: ProcessCapture = invoke(compiler_bin, ctx.current_dir, [[98, 117, 110, 100, 108, 101], [118, 101, 114, 105, 102, 121], bundle_path]);
-    if !ran(verified) {
-        return failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
+    if staged {
+        let cached: cat.Bundle = structured_read([116,97,114,103,101,116,47,114,101,98,117,105,108,100,45,115,116,100,108,105,98,46,106,115,111,110],[109,110,99,115,46,115,116,100,108,105,98,45,98,117,110,100,108,101,47,49]);
+        if cached.bundle_identity != pin.bundle_identity || cached.modules.len != pin.module_count {
+            return failure([115,116,97,103,101,100,32,83,116,100,108,105,98,32,100,105,102,102,101,114,115,32,102,114,111,109,32,112,105,110],1);
+        }
     }
-    if verified.stderr.len == 0 {
-        return failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
-    }
-    if verified.stderr[0] != expected_verify_line(pin) {
-        return failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
+    if !staged {
+        let verified: ProcessCapture = invoke(compiler_bin, ctx.current_dir, [[98, 117, 110, 100, 108, 101], [118, 101, 114, 105, 102, 121], bundle_path]);
+        if !ran(verified) {
+            return failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
+        }
+        if verified.stderr.len == 0 {
+            return failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
+        }
+        if verified.stderr[0] != expected_verify_line(pin) {
+            return failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
+        }
+
     }
 
     // 2. Exercise live external compiler language-inventory
-    let live_inv: ProcessCapture = invoke(compiler_bin, ctx.current_dir, [[108, 97, 110, 103, 117, 97, 103, 101, 45, 105, 110, 118, 101, 110, 116, 111, 114, 121]]);
-    if !ran(live_inv) || live_inv.stdout.len == 0 {
+    let live_inv: [[byte; up_to 4096]; up_to 1024] = inventory(compiler_bin,ctx.current_dir,[],[99,111,109,112,105,108,101,114]);
+    if live_inv.len == 0 {
         return failure([101, 120, 116, 101, 114, 110, 97, 108, 32, 99, 111, 109, 112, 105, 108, 101, 114, 32, 108, 97, 110, 103, 117, 97, 103, 101, 45, 105, 110, 118, 101, 110, 116, 111, 114, 121, 32, 102, 97, 105, 108, 101, 100], 1);
     }
 
     if action == [114,101,98,117,105,108,100,45,105,110,100,101,120] {
-        if ctx.argv.len != 4 { return failure([112,114,111,118,105,100,101,32,116,104,101,32,112,105,110,110,101,100,32,83,116,100,108,105,98,32,108,105,98,114,97,114,121,32,100,105,114,101,99,116,111,114,121],2); }
+        if argc != 4 { return failure([112,114,111,118,105,100,101,32,116,104,101,32,112,105,110,110,101,100,32,83,116,100,108,105,98,32,108,105,98,114,97,114,121,32,100,105,114,101,99,116,111,114,121],2); }
         return rebuild(compiler_bin,ctx.current_dir,ctx.argv[3],live_inv,pin,host_read());
     }
-    if ctx.argv.len != select(full_delta,4,3) { return failure([117,110,101,120,112,101,99,116,101,100,32,97,114,103,117,109,101,110,116],2); }
+    if argc != select(full_delta,4,3) { return failure([117,110,101,120,112,101,99,116,101,100,32,97,114,103,117,109,101,110,116],2); }
     // 3. Validate capability index semantic contract
     let idx: CapIndex = structured_read([100, 111, 99, 115, 47, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 46, 106, 115, 111, 110], [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 47, 49]);
     if idx.schema_version != [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 47, 49] || idx.language != [77, 78, 67, 83] || idx.current_profile.len == 0 {
@@ -742,7 +788,7 @@ fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
     if !intrinsics_clean(idx.intrinsics) || !projections_all_true(idx.projections) {
         return failure([105, 110, 116, 114, 105, 110, 115, 105, 99, 32, 104, 121, 103, 105, 101, 110, 101, 32, 111, 114, 32, 112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 32, 102, 108, 97, 103, 115, 32, 105, 110, 118, 97, 108, 105, 100], 1);
     }
-    let live_id: [byte; up_to 128] = structured_decode(live_inv.stdout,[47,105,110,118,101,110,116,111,114,121,95,105,100,101,110,116,105,116,121]);
+    let live_id: [byte; up_to 128] = structured_decode(live_inv,[47,105,110,118,101,110,116,111,114,121,95,105,100,101,110,116,105,116,121]);
     let hashes: [byte; up_to 4096] = host_read();
     if (!full_delta && (live_id != idx.compiler_inventory_identity || idx.profile_registry_identity != digest_at(hashes,0))) || hashes.len != 224
         || idx.examples.len != 5 {

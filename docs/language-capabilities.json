@@ -1374,7 +1374,7 @@
     ]
   },
   "compiler_inventory_identity": "sha256:02b0e3a61d1d257070ee9fc2c1090a3e2d8273d4a055855a3eb91eacddcd578a",
-  "content_identity": "sha256:2f65def6214e1d662635b08a3a6643dfde76ef41e3cdd283ea7367e47870f071",
+  "content_identity": "sha256:ab0f06bdbd43148b80cfbf75bcbc413f8800f38ac7571278bf01942cba6f37b2",
   "current_profile": "0.19",
   "examples": [
     {
@@ -13387,7 +13387,7 @@
     {
       "kind": "projection_generator",
       "path": "tools/capabilities.mncs",
-      "source_identity": "sha256:d995a740f3126af7a4460c9738b488c1840679f430b3793af8e9a269d98e93c3"
+      "source_identity": "sha256:3d7458384e3ec61683105ff0c42364d0d0d78a9c9a60214a1854a2b98fd7d0f9"
     }
   ],
   "schema_version": "mncs.language-capabilities/1",

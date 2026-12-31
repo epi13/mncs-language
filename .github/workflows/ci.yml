@@ -90,8 +90,29 @@ jobs:
           done
           if git ls-files | grep -Ei '\.(py|rs|sh|ps1|js|ts|go|c|cpp)$'; then exit 1; fi
 
-          "$MNCS_BIN" run-launcher bin/mncs-language check
-          "$MNCS_BIN" run-launcher bin/mncs-language capabilities check
+          # Gen-10 only offers managed process execution on Linux. On Windows
+          # invoke the same compiler directly and grant the resulting JSON.
+          mode=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            mode=(--staged)
+            "$MNCS_BIN" bundle verify "$MNCS_STDLIB_BUNDLE"
+            "$MNCS_BIN" bundle generate --library ../mncs-stdlib/library --output target/rebuild-stdlib.json
+            jq -e --slurpfile pin .mncs/stdlib-pin.json '.bundle_identity==$pin[0].bundle_identity and (.modules|length)==$pin[0].module_count' target/rebuild-stdlib.json
+            mkdir -p target/inventory/examples/source
+            "$MNCS_BIN" language-inventory | jq -bc '{schema_version:"mncs.compiler-input/1",payload:.}' > target/inventory/compiler.json
+            jq -br '.examples[].path' tools/capability-guide.json > target/example-paths
+            jq -br '.modules[].path' target/rebuild-stdlib.json > target/module-paths
+            while IFS= read -r item; do
+              "$MNCS_BIN" declaration-inventory "$item" --syntax-only | jq -bc '{schema_version:"mncs.compiler-input/1",payload:.}' > "target/inventory/$item.json"
+            done < target/example-paths
+            while IFS= read -r item; do
+              mkdir -p "target/inventory/$(dirname "$item")"
+              "$MNCS_BIN" declaration-inventory "../mncs-stdlib/library/$item" --syntax-only | jq -bc '{schema_version:"mncs.compiler-input/1",payload:.}' > "target/inventory/$item.json"
+            done < target/module-paths
+          fi
+
+          "$MNCS_BIN" run-launcher bin/mncs-language check "${mode[@]}"
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities check "${mode[@]}"
           "$MNCS_BIN" run-launcher bin/mncs-language corpora
 
           for vectors in tests/vectors/*.json; do
@@ -100,14 +121,14 @@ jobs:
             cmp "examples/execution/$name-corpus.json" "target/generated/$name.json"
           done
           test "$(find target/generated -name '*.json' | wc -l)" -eq 12
-          "$MNCS_BIN" run-launcher bin/mncs-language capabilities render-deltas | jq -bS . > target/deltas.json
-          "$MNCS_BIN" run-launcher bin/mncs-language capabilities render-index | jq -bS . > target/index.json
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities render-deltas "${mode[@]}" | jq -bS . > target/deltas.json
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities render-index "${mode[@]}" | jq -bS . > target/index.json
           cmp docs/language-capability-deltas.json target/deltas.json
           cmp docs/language-capabilities.json target/index.json
 
           # A full rebuild must derive every module from the pinned sources.
-          "$MNCS_BIN" run-launcher bin/mncs-language capabilities rebuild-deltas ../mncs-stdlib/library | jq -bS . > target/full-deltas.json
-          "$MNCS_BIN" run-launcher bin/mncs-language capabilities rebuild-index ../mncs-stdlib/library | jq -bS . > target/full-index.json
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities rebuild-deltas ../mncs-stdlib/library "${mode[@]}" | jq -bS . > target/full-deltas.json
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities rebuild-index ../mncs-stdlib/library "${mode[@]}" | jq -bS . > target/full-index.json
           cmp docs/language-capability-deltas.json target/full-deltas.json
           cmp docs/language-capabilities.json target/full-index.json
 
