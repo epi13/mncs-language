@@ -1,0 +1,30 @@
+{
+  "schema_version": "mncs.language-vectors/1",
+  "name": "fs-scan",
+  "subject": "examples.fs_scan",
+  "budget": 131072,
+  "early_budget": false,
+  "extended": false,
+  "newline": true,
+  "vectors": [
+    {"label":"entry-count","target":"entry_count","args":[],"want":[{"kind":"u64","data":[6]}],"status":"","effect_name":"fs_list"},
+    {"label":"name-0","target":"entry_name","args":[{"kind":"u64","data":[0]}],"want":[{"kind":"bytes","data":[97,46,116,120,116]}],"status":"","effect_name":"fs_list"},
+    {"label":"kind-0","target":"entry_kind","args":[{"kind":"u64","data":[0]}],"want":[{"kind":"u64","data":[0]}],"status":"","effect_name":"fs_list"},
+    {"label":"name-1","target":"entry_name","args":[{"kind":"u64","data":[1]}],"want":[{"kind":"bytes","data":[101,109,112,116,121]}],"status":"","effect_name":"fs_list"},
+    {"label":"kind-1","target":"entry_kind","args":[{"kind":"u64","data":[1]}],"want":[{"kind":"u64","data":[1]}],"status":"","effect_name":"fs_list"},
+    {"label":"name-2","target":"entry_name","args":[{"kind":"u64","data":[2]}],"want":[{"kind":"bytes","data":[115,117,98]}],"status":"","effect_name":"fs_list"},
+    {"label":"kind-2","target":"entry_kind","args":[{"kind":"u64","data":[2]}],"want":[{"kind":"u64","data":[1]}],"status":"","effect_name":"fs_list"},
+    {"label":"name-3","target":"entry_name","args":[{"kind":"u64","data":[3]}],"want":[{"kind":"bytes","data":[115,117,98,47,98,46,116,120,116]}],"status":"","effect_name":"fs_list"},
+    {"label":"kind-3","target":"entry_kind","args":[{"kind":"u64","data":[3]}],"want":[{"kind":"u64","data":[0]}],"status":"","effect_name":"fs_list"},
+    {"label":"name-4","target":"entry_name","args":[{"kind":"u64","data":[4]}],"want":[{"kind":"bytes","data":[115,117,98,47,110,101,115,116,101,100]}],"status":"","effect_name":"fs_list"},
+    {"label":"kind-4","target":"entry_kind","args":[{"kind":"u64","data":[4]}],"want":[{"kind":"u64","data":[1]}],"status":"","effect_name":"fs_list"},
+    {"label":"name-5","target":"entry_name","args":[{"kind":"u64","data":[5]}],"want":[{"kind":"bytes","data":[115,117,98,47,110,101,115,116,101,100,47,99,46,116,120,116]}],"status":"","effect_name":"fs_list"},
+    {"label":"kind-5","target":"entry_kind","args":[{"kind":"u64","data":[5]}],"want":[{"kind":"u64","data":[0]}],"status":"","effect_name":"fs_list"},
+    {"label":"read-first-chunk","target":"read_chunk","args":[{"kind":"u64","data":[3]},{"kind":"u64","data":[0]},{"kind":"u64","data":[64]}],"want":[{"kind":"bytes","data":[108,105,110,101,45,48,48,48,45,48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102,10,108,105,110,101,45,48,48,49,45,48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102,10,108,105,110,101,45,48,48,50,45,48,49,50]}],"status":"","effect_name":"fs_read"},
+    {"label":"read-second-chunk","target":"read_chunk","args":[{"kind":"u64","data":[3]},{"kind":"u64","data":[64]},{"kind":"u64","data":[64]}],"want":[{"kind":"bytes","data":[51,52,53,54,55,56,57,97,98,99,100,101,102,10,108,105,110,101,45,48,48,51,45,48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102,10,108,105,110,101,45,48,48,52,45,48,49,50,51,52,53,54,55,56,57,97,98,99,100,101]}],"status":"","effect_name":"fs_read"},
+    {"label":"read-short-tail","target":"read_chunk","args":[{"kind":"u64","data":[3]},{"kind":"u64","data":[128]},{"kind":"u64","data":[64]}],"want":[{"kind":"bytes","data":[102,10,108,105,110,101,45,48,48,53,45,48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102,10]}],"status":"","effect_name":"fs_read"},
+    {"label":"read-at-eof-is-empty","target":"read_chunk","args":[{"kind":"u64","data":[3]},{"kind":"u64","data":[156]},{"kind":"u64","data":[64]}],"want":[{"kind":"bytes","data":[]}],"status":"","effect_name":"fs_read"},
+    {"label":"read-past-eof-is-empty","target":"read_chunk","args":[{"kind":"u64","data":[3]},{"kind":"u64","data":[1000]},{"kind":"u64","data":[64]}],"want":[{"kind":"bytes","data":[]}],"status":"","effect_name":"fs_read"},
+    {"label":"read-small-file","target":"read_chunk","args":[{"kind":"u64","data":[0]},{"kind":"u64","data":[0]},{"kind":"u64","data":[64]}],"want":[{"kind":"bytes","data":[97,108,112,104,97,10]}],"status":"","effect_name":"fs_read"}
+  ]
+}

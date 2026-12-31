@@ -1,0 +1,148 @@
+mncs 0.19;
+
+// Independently specified oracle vectors are expanded to the backend wire
+// format. Keep u64 magnitudes and binary64 bits out of floating-point JSON
+// intermediates. The two historical corpus schemas differ in layout.
+module language.vectors;
+use language.paged_writer as pw;
+
+record Cell { kind: [byte; up_to 16], data: [u64; up_to 64] }
+record Vector {
+    label: [byte; up_to 96], target: [byte; up_to 96],
+    args: [Cell; up_to 8], want: [Cell; up_to 8],
+    status: [byte; up_to 32], effect_name: [byte; up_to 32]
+}
+record Recipe {
+    schema_version: [byte; up_to 64], name: [byte; up_to 96], subject: [byte; up_to 96],
+    budget: u64, early_budget: bool, extended: bool, newline: bool, vectors: [Vector; up_to 128]
+}
+
+fn add(w: pw.PagedWriter, text: [byte; up_to 4096]) -> (result: pw.PagedWriter) {
+    return pw.append_bytes(w, text);
+}
+fn line(w: pw.PagedWriter, depth: u64, text: [byte; up_to 4096]) -> (result: pw.PagedWriter) {
+    let spaces: [byte; 40] = [32; 40];
+    return add(add(pw.put_byte(w, 10), spaces[0..depth]), text);
+}
+fn comma(w: pw.PagedWriter, i: u64) -> (result: pw.PagedWriter) {
+    if i == 0 { return w; }
+    return pw.put_byte(w, 44);
+}
+fn quoted(w: pw.PagedWriter, s: [byte; up_to 96]) -> (result: pw.PagedWriter) {
+    iterate i over s carrying safe: bool = true {
+        if s[i] < 32 || s[i] == 34 || s[i] == 92 { return pw.PagedWriter { ..w, ok: false }; }
+        next safe = safe;
+    }
+    return pw.put_byte(add(pw.put_byte(w, 34), s), 34);
+}
+fn truth(w: pw.PagedWriter, x: u64) -> (result: pw.PagedWriter) {
+    if x > 1 { return pw.PagedWriter { ..w, ok: false }; }
+    if x == 1 { return add(w, [116,114,117,101]); }
+    return add(w, [102,97,108,115,101]);
+}
+fn scalar(w: pw.PagedWriter, d: u64, n: u64, k: [byte; up_to 16], x: u64) -> (result: pw.PagedWriter) {
+    let a: pw.PagedWriter = line(w, d, [123]);
+    if k == [98,111,111,108] || k == [98,121,116,101] {
+        if k == [98,121,116,101] && x > 255 { return pw.PagedWriter { ..w, ok: false }; }
+        let b: pw.PagedWriter = line(a, d+n, select(k == [98,111,111,108], [34,98,111,111,108,101,97,110,34,58,32,123], [34,98,121,116,101,34,58,32,123]));
+        let c: pw.PagedWriter = line(b, d+n*2, [34,118,97,108,117,101,34,58,32]);
+        let v: pw.PagedWriter = select(k == [98,111,111,108], truth(c,x), pw.put_u64(c,x));
+        return line(line(v,d+n,[125]),d,[125]);
+    }
+    let fp: bool = k == [102,54,52];
+    let neg: bool = k == [105,54,52,45];
+    if !fp && !neg && k != [105,54,52] && k != [117,54,52] { return pw.PagedWriter { ..w, ok: false }; }
+    let b1: pw.PagedWriter = line(a,d+n,select(fp,[34,102,108,111,97,116,34,58,32,123],[34,105,110,116,101,103,101,114,34,58,32,123]));
+    let c1: pw.PagedWriter = line(b1,d+n*2,select(fp,[34,98,105,116,115,34,58,32],[34,118,97,108,117,101,34,58,32]));
+    let value: pw.PagedWriter = pw.put_u64(select(neg,pw.put_byte(c1,45),c1),x);
+    let typ: pw.PagedWriter = line(pw.put_byte(value,44),d+n*2,[34,116,121,112,101,34,58,32,123]);
+    let bits: pw.PagedWriter = line(typ,d+n*3,[34,98,105,116,115,34,58,32,54,52]);
+    let end: pw.PagedWriter = select(fp,bits,truth(line(pw.put_byte(bits,44),d+n*3,[34,115,105,103,110,101,100,34,58,32]),select(k == [117,54,52],0,1)));
+    return line(line(line(end,d+n*2,[125]),d+n,[125]),d,[125]);
+}
+fn phase(w: pw.PagedWriter, d: u64, x: u64) -> (result: pw.PagedWriter) {
+    if x > 2 { return pw.PagedWriter { ..w, ok: false }; }
+    let a: pw.PagedWriter = line(line(w,d,[123]),d+1,[34,102,105,110,105,116,101,34,58,32,123]);
+    let b: pw.PagedWriter = line(a,d+2,[34,116,121,112,101,95,105,100,101,110,116,105,116,121,34,58,32,34,109,110,99,115,58,48,46,50,58,102,105,110,105,116,101,45,116,121,112,101,58,116,101,115,116,46,110,111,109,105,110,97,108,46,109,97,99,104,105,110,101,58,58,80,104,97,115,101,34,44]);
+    let c: pw.PagedWriter = line(b,d+2,[34,118,97,114,105,97,110,116,95,105,100,101,110,116,105,116,121,34,58,32,34,109,110,99,115,58,48,46,50,58,102,105,110,105,116,101,45,118,97,114,105,97,110,116,58,116,101,115,116,46,110,111,109,105,110,97,108,46,109,97,99,104,105,110,101,58,58,80,104,97,115,101,58,58]);
+    let v: pw.PagedWriter = add(c,select(x == 0,[115,116,111,112,112,101,100,34,44],select(x == 1,[112,108,97,121,105,110,103,34,44],[112,97,117,115,101,100,34,44])));
+    let e: pw.PagedWriter = pw.put_u64(line(v,d+2,[34,100,105,115,99,114,105,109,105,110,97,110,116,34,58,32]),x);
+    return line(line(line(pw.put_byte(e,44),d+2,[34,112,97,121,108,111,97,100,34,58,32,91,93]),d+1,[125]),d,[125]);
+}
+fn transport(w: pw.PagedWriter, d: u64, armed: u64, state: u64) -> (result: pw.PagedWriter) {
+    let a: pw.PagedWriter = line(line(w,d,[123]),d+1,[34,114,101,99,111,114,100,34,58,32,123]);
+    let b: pw.PagedWriter = line(a,d+2,[34,116,121,112,101,95,105,100,101,110,116,105,116,121,34,58,32,34,109,110,99,115,58,48,46,50,58,114,101,99,111,114,100,45,116,121,112,101,58,116,101,115,116,46,110,111,109,105,110,97,108,46,109,97,99,104,105,110,101,58,58,84,114,97,110,115,112,111,114,116,58,58,97,114,109,101,100,37,51,65,98,111,111,108,37,51,66,112,104,97,115,101,37,51,65,80,104,97,115,101,37,51,66,34,44]);
+    let c: pw.PagedWriter = line(line(b,d+2,[34,110,97,109,101,34,58,32,34,84,114,97,110,115,112,111,114,116,34,44]),d+2,[34,102,105,101,108,100,115,34,58,32,91]);
+    let f: pw.PagedWriter = scalar(line(line(c,d+3,[91]),d+4,[34,97,114,109,101,100,34,44]),d+4,1,[98,111,111,108],armed);
+    let g: pw.PagedWriter = phase(line(line(line(f,d+3,[93,44]),d+3,[91]),d+4,[34,112,104,97,115,101,34,44]),d+4,state);
+    return line(line(line(line(g,d+3,[93]),d+2,[93]),d+1,[125]),d,[125]);
+}
+fn cell(w: pw.PagedWriter, d: u64, n: u64, v: Cell) -> (result: pw.PagedWriter) {
+    if v.kind == [98,121,116,101,115] || v.kind == [119,111,114,100,115] {
+        let a: pw.PagedWriter = line(line(line(w,d,[123]),d+n,[34,115,101,113,117,101,110,99,101,34,58,32,123]),d+2*n,[34,118,97,108,117,101,115,34,58,32,91]);
+        iterate i over v.data carrying buf: pw.PagedWriter = a {
+            next buf = scalar(comma(buf,i),d+3*n,n,select(v.kind == [98,121,116,101,115],[98,121,116,101],[117,54,52]),v.data[i]);
+        }
+        let b: pw.PagedWriter = select(v.data.len == 0,pw.put_byte(buf,93),line(buf,d+2*n,[93]));
+        return line(line(b,d+n,[125]),d,[125]);
+    }
+    if v.kind == [116,114,97,110,115,112,111,114,116] && v.data.len == 2 { return transport(w,d,v.data[0],v.data[1]); }
+    if v.data.len != 1 { return pw.PagedWriter { ..w, ok: false }; }
+    // An event and a phase may have the same discriminant but distinct identities.
+    if v.kind == [101,118,101,110,116] && v.data[0] == 1 {
+        let start: pw.PagedWriter = line(line(w,d,[123]),d+1,[34,102,105,110,105,116,101,34,58,32,123]);
+        let typ: pw.PagedWriter = line(start,d+2,[34,116,121,112,101,95,105,100,101,110,116,105,116,121,34,58,32,34,109,110,99,115,58,48,46,50,58,102,105,110,105,116,101,45,116,121,112,101,58,116,101,115,116,46,110,111,109,105,110,97,108,46,109,97,99,104,105,110,101,58,58,69,118,116,34,44]);
+        let tag: pw.PagedWriter = line(typ,d+2,[34,118,97,114,105,97,110,116,95,105,100,101,110,116,105,116,121,34,58,32,34,109,110,99,115,58,48,46,50,58,102,105,110,105,116,101,45,118,97,114,105,97,110,116,58,116,101,115,116,46,110,111,109,105,110,97,108,46,109,97,99,104,105,110,101,58,58,69,118,116,58,58,112,97,117,115,101,34,44]);
+        return line(line(line(line(tag,d+2,[34,100,105,115,99,114,105,109,105,110,97,110,116,34,58,32,49,44]),d+2,[34,112,97,121,108,111,97,100,34,58,32,91,93]),d+1,[125]),d,[125]);
+    }
+    if v.kind == [112,104,97,115,101] { return phase(w,d,v.data[0]); }
+    return scalar(w,d,n,v.kind,v.data[0]);
+}
+fn values(w: pw.PagedWriter, d: u64, n: u64, items: [Cell; up_to 8]) -> (result: pw.PagedWriter) {
+    if items.len == 0 { return add(w,[91,93]); }
+    iterate i over items carrying buf: pw.PagedWriter = pw.put_byte(w,91) {
+        next buf = cell(comma(buf,i),d+n,n,items[i]);
+    }
+    return line(buf,d,[93]);
+}
+fn effects(w: pw.PagedWriter, k: [byte; up_to 32]) -> (result: pw.PagedWriter) {
+    if k.len == 0 { return w; }
+    let a: pw.PagedWriter = line(pw.put_byte(w,44),3,[34,101,120,112,101,99,116,101,100,95,101,102,102,101,99,116,115,34,58,32,91]);
+    if k == [110,111,110,101] { return line(add(a,[93,44]),3,[34,112,114,111,104,105,98,105,116,95,117,110,101,120,112,101,99,116,101,100,95,101,102,102,101,99,116,115,34,58,32,116,114,117,101]); }
+    let b: pw.PagedWriter = quoted(line(line(a,4,[123]),5,[34,107,105,110,100,34,58,32]),k);
+    let target: [byte; up_to 96] = select(k == [102,115,95,108,105,115,116],[100,105,114,95,108,105,115,116],select(k == [102,115,95,114,101,97,100],[102,105,108,101,95,114,101,97,100],select(k == [104,111,115,116,95,114,101,97,100],[98,108,111,98,95,114,101,97,100],k)));
+    let grant: [byte; up_to 96] = select(k == [102,115,95,108,105,115,116] || k == [102,115,95,114,101,97,100],[102,115,95,114,111,111,116],select(k == [104,111,115,116,95,114,101,97,100],[110,111,116,101,95,114,101,97,100,101,114],[118,101,114,105,102,105,101,114]));
+    let c: pw.PagedWriter = quoted(line(pw.put_byte(b,44),5,[34,116,97,114,103,101,116,34,58,32]),target);
+    let e: pw.PagedWriter = quoted(line(pw.put_byte(c,44),5,[34,99,97,112,97,98,105,108,105,116,121,34,58,32]),grant);
+    return line(line(line(e,4,[125]),3,[93,44]),3,[34,112,114,111,104,105,98,105,116,95,117,110,101,120,112,101,99,116,101,100,95,101,102,102,101,99,116,115,34,58,32,116,114,117,101]);
+}
+fn render_case(w: pw.PagedWriter, r: Recipe, v: Vector, n: u64) -> (result: pw.PagedWriter) {
+    let id: pw.PagedWriter = quoted(line(line(w,2*n,[123]),3*n,[34,105,100,34,58,32]),v.label);
+    let req: pw.PagedWriter = line(line(pw.put_byte(id,44),3*n,[34,114,101,113,117,101,115,116,34,58,32,123]),4*n,[34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,32,34,48,46,49,34,44]);
+    let early: pw.PagedWriter = select(r.early_budget,pw.put_byte(pw.put_u64(line(req,4*n,[34,115,116,101,112,95,98,117,100,103,101,116,34,58,32]),r.budget),44),req);
+    let subject: pw.PagedWriter = quoted(line(line(early,4*n,[34,116,97,114,103,101,116,34,58,32,123]),5*n,[34,109,111,100,117,108,101,34,58,32]),r.subject);
+    let fn_name: pw.PagedWriter = quoted(line(pw.put_byte(subject,44),5*n,[34,102,117,110,99,116,105,111,110,34,58,32]),v.target);
+    let args: pw.PagedWriter = values(line(line(fn_name,4*n,[125,44]),4*n,[34,97,114,103,117,109,101,110,116,115,34,58,32]),4*n,n,v.args);
+    let late: pw.PagedWriter = select(r.early_budget,args,pw.put_u64(line(pw.put_byte(args,44),4*n,[34,115,116,101,112,95,98,117,100,103,101,116,34,58,32]),r.budget));
+    let end: pw.PagedWriter = line(late,3*n,[125]);
+    let status: pw.PagedWriter = select(v.status.len == 0,end,quoted(line(pw.put_byte(end,44),3*n,[34,101,120,112,101,99,116,101,100,95,115,116,97,116,117,115,34,58,32]),v.status));
+    let expected: pw.PagedWriter = select(v.want.len == 0,status,values(line(pw.put_byte(status,44),3*n,[34,101,120,112,101,99,116,101,100,34,58,32]),3*n,n,v.want));
+    if v.effect_name == [110,111,110,101] {
+        return line(quoted(line(pw.put_byte(effects(end,v.effect_name),44),3,[34,101,120,112,101,99,116,101,100,95,115,116,97,116,117,115,34,58,32]),v.status),2,[125]);
+    }
+    return line(effects(expected,v.effect_name),2*n,[125]);
+}
+fn generate(r: Recipe) -> (result: pw.PagedWriter) {
+    let n: u64 = select(r.extended,2,1);
+    let header: pw.PagedWriter = line(pw.put_byte(pw.open(),123),n,select(r.extended,[34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,32,34,48,46,50,34,44],[34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,32,34,48,46,49,34,44]));
+    let name: pw.PagedWriter = quoted(line(header,n,[34,110,97,109,101,34,58,32]),r.name);
+    let start: pw.PagedWriter = line(pw.put_byte(name,44),n,[34,99,97,115,101,115,34,58,32,91]);
+    if r.vectors.len == 0 || r.budget == 0 { return pw.PagedWriter { ..start, ok: false }; }
+    iterate i over r.vectors carrying buf: pw.PagedWriter = start {
+        next buf = render_case(comma(buf,i),r,r.vectors[i],n);
+    }
+    let end: pw.PagedWriter = line(buf,n,[93]);
+    let props: pw.PagedWriter = select(r.extended,line(pw.put_byte(end,44),n,[34,112,114,111,112,101,114,116,105,101,115,34,58,32,91,93]),end);
+    let close: pw.PagedWriter = line(props,0,[125]);
+    return select(r.newline,pw.put_byte(close,10),close);
+}

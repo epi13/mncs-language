@@ -1,0 +1,20 @@
+{
+  "schema_version": "mncs.language-vectors/1",
+  "name": "pressure-u64-highbit",
+  "subject": "examples.pressure.u64highbit",
+  "budget": 4096,
+  "early_budget": false,
+  "extended": false,
+  "newline": false,
+  "vectors": [
+    {"label":"add-0-max","target":"entry_add","args":[{"kind":"u64","data":[0]},{"kind":"u64","data":[18446744073709551615]}],"want":[{"kind":"u64","data":[18446744073709551615]}],"status":"","effect_name":""},
+    {"label":"add-p63-1","target":"entry_add","args":[{"kind":"u64","data":[9223372036854775808]},{"kind":"u64","data":[1]}],"want":[{"kind":"u64","data":[9223372036854775809]}],"status":"","effect_name":""},
+    {"label":"add-max-0","target":"entry_add","args":[{"kind":"u64","data":[18446744073709551615]},{"kind":"u64","data":[0]}],"want":[{"kind":"u64","data":[18446744073709551615]}],"status":"","effect_name":""},
+    {"label":"sub-max-max","target":"entry_sub","args":[{"kind":"u64","data":[18446744073709551615]},{"kind":"u64","data":[18446744073709551615]}],"want":[{"kind":"u64","data":[0]}],"status":"","effect_name":""},
+    {"label":"sub-p63-p63m1","target":"entry_sub","args":[{"kind":"u64","data":[9223372036854775808]},{"kind":"u64","data":[9223372036854775807]}],"want":[{"kind":"u64","data":[1]}],"status":"","effect_name":""},
+    {"label":"wrap-max-1","target":"entry_wrap","args":[{"kind":"u64","data":[18446744073709551615]},{"kind":"u64","data":[1]}],"want":[{"kind":"u64","data":[0]}],"status":"","effect_name":""},
+    {"label":"ge-max-p63","target":"entry_ge","args":[{"kind":"u64","data":[18446744073709551615]},{"kind":"u64","data":[9223372036854775808]}],"want":[{"kind":"bool","data":[1]}],"status":"","effect_name":""},
+    {"label":"addm-0-0-max","target":"entry_addm","args":[{"kind":"u64","data":[0]},{"kind":"u64","data":[0]},{"kind":"u64","data":[18446744073709551615]}],"want":[{"kind":"u64","data":[0]}],"status":"","effect_name":""},
+    {"label":"minmod","target":"entry_minmod","args":[{"kind":"i64-","data":[9223372036854775808]},{"kind":"i64-","data":[1]}],"want":[{"kind":"i64","data":[0]}],"status":"","effect_name":""}
+  ]
+}

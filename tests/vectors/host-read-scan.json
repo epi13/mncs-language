@@ -1,0 +1,14 @@
+{
+  "schema_version": "mncs.language-vectors/1",
+  "name": "host-read-scan",
+  "subject": "examples.host_read_scan",
+  "budget": 8192,
+  "early_budget": false,
+  "extended": false,
+  "newline": true,
+  "vectors": [
+    {"label":"hit","target":"has_term","args":[{"kind":"bytes","data":[116,97,115,107]},{"kind":"u64","data":[4]}],"want":[{"kind":"bool","data":[1]}],"status":"","effect_name":"host_read"},
+    {"label":"miss","target":"has_term","args":[{"kind":"bytes","data":[122,122,122,122]},{"kind":"u64","data":[4]}],"want":[{"kind":"bool","data":[0]}],"status":"","effect_name":"host_read"},
+    {"label":"blob-len","target":"blob_len","args":[],"want":[{"kind":"u64","data":[27]}],"status":"","effect_name":"host_read"}
+  ]
+}

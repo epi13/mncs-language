@@ -23,8 +23,15 @@ record DeltaState {
 }
 
 fn check_linkage(state: DeltaState, before_id: [byte; up_to 128]) -> (result: bool) {
-    if state.deltas.len == 0 || before_id.len == 0 {
-        return true;
+    if !state.ok || state.retention == 0 || state.retention > 16 || state.deltas.len > state.retention { return false; }
+    if state.deltas.len == 0 { return true; }
+    if before_id.len == 0 { return false; }
+    iterate i over state.deltas carrying prev: [byte; up_to 128] = state.deltas[0].previous_content_identity {
+        let row: DeltaSummary = state.deltas[i];
+        if row.previous_content_identity != prev || row.current_content_identity == prev || row.current_content_identity.len == 0 {
+            return false;
+        }
+        next prev = row.current_content_identity;
     }
     let latest: DeltaSummary = state.deltas[state.deltas.len - 1];
     return latest.current_content_identity == before_id;
@@ -37,7 +44,7 @@ fn apply_transition(
     from_profile: [byte; up_to 32],
     to_profile: [byte; up_to 32]
 ) -> (result: DeltaState) {
-    if !check_linkage(state, before_id) {
+    if after_id.len == 0 || !check_linkage(state, before_id) {
         return DeltaState {
             ..state,
             ok: false,
@@ -53,7 +60,7 @@ fn apply_transition(
         from_profile: from_profile,
         to_profile: to_profile
     };
-    let cap: u64 = select(state.retention > 0 && state.retention <= 16, state.retention, 8);
+    let cap: u64 = state.retention;
     let blank: DeltaSummary = DeltaSummary {
         previous_content_identity: [],
         current_content_identity: [],

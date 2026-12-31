@@ -8,6 +8,7 @@ module language.check;
 use mncs.std.application.v1 as app;
 use mncs.std.process.v1 as proc;
 use language.paged_writer as pw;
+use mncs.std.hex.v1 as hex;
 
 record StdlibPin {
     schema_version: [byte; up_to 64],
@@ -66,6 +67,7 @@ record CompilerInv {
 }
 
 record CapIndex {
+    profile_registry_identity: [byte; up_to 128],
     schema_version: [byte; up_to 64],
     current_profile: [byte; up_to 32],
     stdlib_bundle_identity: [byte; up_to 256],
@@ -209,7 +211,15 @@ fn consumes_stdlib_bundle(consumes: [ConsumeContract; up_to 32]) -> (result: boo
     return found;
 }
 
+fn pinned_digest(page: [byte; up_to 4096], index: u64) -> (result: [byte; up_to 128]) {
+    let zeros: [byte; 32] = [0; 32];
+    if index >= page.len / 32 { return []; }
+    let raw: [byte; 32] = copy_span(zeros,0,page,index*32,32);
+    return hex.format_sha256_id(raw);
+}
 fn main(ctx: ApplicationContext) -> (result: ApplicationExit)
+    capability inputs
+    effect host_read authorized_by inputs
     capability compiler
     effect process_run authorized_by compiler
     capability records
@@ -219,7 +229,7 @@ fn main(ctx: ApplicationContext) -> (result: ApplicationExit)
     capability repo
     effect fs_list authorized_by repo
 {
-    if ctx.argv_count != ctx.argv.len || ctx.argv.len < 2 {
+    if ctx.argv_count != ctx.argv.len || ctx.argv.len != 2 {
         return app.failure([117, 115, 97, 103, 101, 58, 32, 99, 104, 101, 99, 107, 32, 60, 99, 111, 109, 112, 105, 108, 101, 114, 45, 98, 105, 110, 62, 32, 60, 115, 116, 100, 108, 105, 98, 45, 98, 117, 110, 100, 108, 101, 62], 2);
     }
     let compiler_bin: [byte; up_to 1024] = ctx.argv[0];
@@ -295,12 +305,25 @@ fn main(ctx: ApplicationContext) -> (result: ApplicationExit)
     if !verify_modules_provenance(idx.library_modules, pin.module_count) {
         return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 108, 105, 98, 114, 97, 114, 121, 95, 109, 111, 100, 117, 108, 101, 115, 32, 115, 116, 97, 108, 101, 32, 111, 114, 32, 109, 105, 115, 115, 105, 110, 103, 32, 109, 110, 99, 115, 45, 115, 116, 100, 108, 105, 98, 32, 112, 114, 111, 118, 101, 110, 97, 110, 99, 101], 1);
     }
+    // The launcher grants the registry, canonical examples, then every
+    // profile document in registry order. A missing file prevents admission.
+    let hashes: [byte; up_to 4096] = host_read();
+    if hashes.len != 32 * (1 + idx.examples.len + idx.profiles.len)
+        || idx.profile_registry_identity != pinned_digest(hashes,0) {
+        return app.failure([115,116,97,108,101,32,114,101,103,105,115,116,114,121,32,111,114,32,112,114,111,102,105,108,101,32,105,110,118,101,110,116,111,114,121],1);
+    }
+    iterate i over idx.examples carrying verified_sources: bool = true {
+        if idx.examples[i].source_identity != pinned_digest(hashes,1+i) {
+            return app.failure([115,116,97,108,101,32,99,97,110,111,110,105,99,97,108,32,101,120,97,109,112,108,101],1);
+        }
+        next verified_sources = verified_sources;
+    }
     if idx.examples.len == 0 {
         return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 104, 97, 115, 32, 110, 111, 32, 99, 97, 110, 111, 110, 105, 99, 97, 108, 32, 101, 120, 97, 109, 112, 108, 101, 115], 1);
     }
 
     let deltas: DeltaHistory = structured_read([100, 111, 99, 115, 47, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 46, 106, 115, 111, 110], [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 47, 49]);
-    if deltas.schema_version != [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 47, 49] || deltas.deltas.len > deltas.retention {
+    if deltas.schema_version != [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 47, 49] || deltas.deltas.len == 0 || deltas.retention > 16 || deltas.deltas.len > deltas.retention {
         return app.failure([105, 110, 118, 97, 108, 105, 100, 32, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 100, 101, 108, 116, 97, 32, 104, 105, 115, 116, 111, 114, 121], 1);
     }
     if deltas.deltas.len > 0 {

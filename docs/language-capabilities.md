@@ -26,10 +26,28 @@ The inventory deliberately publishes only compiler-registered public
 intrinsics. Private implementation helper names such as `elaborate_program`
 cannot appear in the index unless a compiler table deliberately exports them.
 
-The index and its delta journal are ambient projections owned by
-`mncs-language:language-capabilities` and
-`mncs-language:language-capability-deltas`; the projection renderer wraps
-`scripts/generate_language_capabilities.py`, so do not refresh the committed
-files by hand. Verify with
-`python scripts/test_generate_language_capabilities.py`. The generated
-index is content-addressed and contains no timestamps or machine-local paths.
+## Refresh canonical examples and generator provenance
+
+From a clean, verified baseline, run both native renders before replacing
+either file. The journal is bounded to its declared retention and receives
+one transition only when the canonical content changes. The render commands
+return compact JSON. Format the outputs to match the repository.
+
+```bash
+set -euo pipefail
+mkdir -p target
+bin/mncs-language capabilities render-deltas | jq -S . > target/deltas.json
+bin/mncs-language capabilities render-index | jq -S . > target/index.json
+mv target/deltas.json docs/language-capability-deltas.json
+mv target/index.json docs/language-capabilities.json
+bin/mncs-language capabilities check
+bin/mncs-language test-capabilities
+```
+
+The renderer verifies the prior content and journal identities, every
+adjacent link, the external compiler inventory and the pinned bundle. It
+refreshes declaration identities and byte digests for the five examples
+and the projection generator. It preserves the verified module, profile
+and compiler catalogs. A new compiler inventory, registry or bundle requires
+a separate full inventory refresh. The incremental renderer refuses those
+changes. Never update the recorded identities by hand.

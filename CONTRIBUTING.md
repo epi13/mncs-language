@@ -25,11 +25,17 @@ Implementation changes must cite the specification or RFC rule they exercise. Te
 
 ## Local checks
 
-Configure `MNCS_BIN` (a Gen-10 `mncs` binary), `MNCS_COMPILER_GRANT="compiler=$MNCS_BIN"`,
-`MNCS_STDLIB_BUNDLE` (the verified `mncs-stdlib` `dist/stdlib-bundle.json` matching
-`.mncs/stdlib-pin.json`), and `MNCS_TEST_ROOT` (providing `mncs.test.*`), then run:
+Run at the repository root. Put `mncs-gen10` on PATH. Set
+`MNCS_STDLIB_BUNDLE` to the absolute path of `dist/stdlib-bundle.json` from
+the [pinned commit](.mncs/stdlib-pin.json) of `mncs-stdlib` and
+`MNCS_TEST_ROOT` to the checkout of `mncs-test` at
+`6c13679604719bc8b52f3b169e2e4f18dcd2d2a4`. Neither checkout needs to be
+a sibling. Clear unrelated import roots before running the checks.
 
 ```bash
+unset MNCS_LIBRARY_PATH
+export MNCS_BIN="$(command -v mncs-gen10)"
+export MNCS_COMPILER_GRANT="compiler=$MNCS_BIN"
 bin/mncs-language check
 bin/mncs-language capabilities check
 bin/mncs-language corpora
@@ -39,7 +45,21 @@ bin/mncs-language test-capabilities
 bin/mncs-language test-conformance
 ```
 
-Regenerate RFC conformance documentation from `rfcs/conformance-ledger.json` with:
+On Linux, also run `bin/mncs-language test-process-lifecycle` with the
+user process service available. This application grants only `/usr/bin/sleep`
+and requires observation, cancellation and complete reaping. The ordinary
+test runner cannot grant process effects.
+
+Each file in `tests/vectors/` specifies a corpus independently of the program
+being tested. Preserve integer magnitudes and binary64 bit patterns exactly.
+For example, regenerate the full ABI corpus with
+`bin/mncs-language corpora gen-abi-view-returns`. CI compares every generated
+byte with its fixture, including trap, rejection and effect cases. The five
+arithmetic control cases are maintained separately as independent vectors.
+
+See [capability projections](docs/language-capabilities.md) for the order of
+operations when refreshing examples and [host bindings](docs/HOST_BINDINGS.md)
+for typed-call generation. Regenerate RFC conformance documentation with
 
 ```bash
 bin/mncs-language rfc-docs > docs/rfc-conformance.md

@@ -7,6 +7,7 @@ module language.host_bindings;
 use mncs.std.application.v1 as app;
 use language.paged_writer as pw;
 use language.host_bindings_core as hb;
+use language.abi_input as wire;
 
 record PagedApplicationExit {
     stdout: [[byte; up_to 4096]; up_to 1024],
@@ -35,7 +36,7 @@ fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
             exit_code: 2
         };
     }
-    let abi: hb.AbiDoc = structured_read(ctx.argv[1], [48, 46, 49]);
+    let abi: hb.AbiDoc = wire.read(ctx.argv[1]);
     let checked: hb.AbiDoc = hb.validate_abi(abi);
     if !checked.valid {
         let err_msg: [byte; up_to 1024] = checked.error;

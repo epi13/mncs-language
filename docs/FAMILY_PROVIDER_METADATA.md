@@ -1,5 +1,7 @@
 # Family provider metadata
 
+> Historical Stage-0 instructions for [the archived compiler workspace](https://github.com/epi13/mncs-reference-studies/tree/main/experimental/stage0). Current compiler providers belong to [mncs-compiler](https://github.com/epi13/mncs-compiler).
+
 `family-provider-source-v1.json` is the compiler-owned export manifest for
 the language's three shared compiler/runtime contracts:
 

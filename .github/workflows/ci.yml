@@ -26,15 +26,22 @@ jobs:
       - name: Fetch pinned canonical stdlib bundle and native test assertions
         shell: bash
         run: |
-          STDLIB_COMMIT="$(jq -r .commit language/.mncs/stdlib-pin.json)"
+          set -euo pipefail
+          pin=language/.mncs/stdlib-pin.json
+          STDLIB_COMMIT="$(jq -er '.commit | select(test("^[0-9a-f]{40}$"))' "$pin")"
           git init mncs-stdlib
           git -C mncs-stdlib fetch --depth=1 https://github.com/epi13/mncs-stdlib.git "$STDLIB_COMMIT"
           mkdir -p mncs-stdlib/dist
           git -C mncs-stdlib show FETCH_HEAD:dist/stdlib-bundle.json > mncs-stdlib/dist/stdlib-bundle.json
           git -C mncs-stdlib show FETCH_HEAD:stdlib-manifest.json > mncs-stdlib/stdlib-manifest.json
 
+          jq -er '(.bundle_sha256 | ltrimstr("sha256:")) + "  mncs-stdlib/dist/stdlib-bundle.json",
+            (.manifest_sha256 | ltrimstr("sha256:")) + "  mncs-stdlib/stdlib-manifest.json"' "$pin" | sha256sum -c -
+          jq -e --slurpfile pin "$pin" '.bundle_identity == $pin[0].bundle_identity and
+            .module_count == $pin[0].module_count and (.modules | length) == .module_count' mncs-stdlib/stdlib-manifest.json
+
           git init mncs-test
-          git -C mncs-test fetch --depth=1 https://github.com/epi13/mncs-test.git 312bb983067d60b160424fe5397e9a53b917dad5
+          git -C mncs-test fetch --depth=1 https://github.com/epi13/mncs-test.git 6c13679604719bc8b52f3b169e2e4f18dcd2d2a4
           mkdir -p mncs-test/native/mncs/test
           for module in assertions suite identity_pages; do
             git -C mncs-test show "FETCH_HEAD:native/mncs/test/$module.mncs" > "mncs-test/native/mncs/test/$module.mncs"
@@ -46,30 +53,56 @@ jobs:
         working-directory: language
         shell: bash
         run: |
-          export MNCS_BIN="$(realpath ../bootstrap/target/release/mncs)"
-          if [ -f ../bootstrap/target/release/mncs.exe ]; then
-            export MNCS_BIN="$(realpath ../bootstrap/target/release/mncs.exe)"
+          set -euo pipefail
+          unset MNCS_LIBRARY_PATH
+          if [ "$RUNNER_OS" = Windows ]; then
+            export MNCS_BIN="$(cygpath -am ../bootstrap/target/release/mncs.exe)"
+            export MNCS_STDLIB_BUNDLE="$(cygpath -am ../mncs-stdlib/dist/stdlib-bundle.json)"
+            export MNCS_TEST_ROOT="$(cygpath -am ../mncs-test)"
+          else
+            export MNCS_BIN="$(realpath ../bootstrap/target/release/mncs)"
+            export MNCS_STDLIB_BUNDLE="$(realpath ../mncs-stdlib/dist/stdlib-bundle.json)"
+            export MNCS_TEST_ROOT="$(realpath ../mncs-test)"
           fi
           export MNCS_COMPILER_GRANT="compiler=$MNCS_BIN"
-          export MNCS_STDLIB_BUNDLE="$(realpath ../mncs-stdlib/dist/stdlib-bundle.json)"
-          export MNCS_TEST_ROOT="$(realpath ../mncs-test)"
-          mkdir -p target
+          mkdir -p target/suites target/generated
 
           # Regression guard against reintroducing executable host code or duplicate library/
-          test ! -d library && test ! -d scripts && test ! -d projector && test ! -f Cargo.toml
-          test -z "$(git ls-files | grep -E '\.(py|rs)$')"
+          for legacy in library scripts projector crates Cargo.toml; do
+            test ! -e "$legacy" && test ! -L "$legacy" || exit 1
+          done
+          if git ls-files | grep -Ei '\.(py|rs|sh|ps1|js|ts|go|c|cpp)$'; then exit 1; fi
 
           "$MNCS_BIN" run-launcher bin/mncs-language check
           "$MNCS_BIN" run-launcher bin/mncs-language capabilities check
           "$MNCS_BIN" run-launcher bin/mncs-language corpora
 
-          for suite in first-class host-bindings capabilities conformance; do
-            "$MNCS_BIN" run-launcher bin/mncs-language "test-$suite" > "target/$suite.json"
+          for vectors in tests/vectors/*.json; do
+            name="$(basename "$vectors" .json)"
+            "$MNCS_BIN" run-launcher bin/mncs-language corpora "gen-$name" > "target/generated/$name.json"
+            cmp "examples/execution/$name-corpus.json" "target/generated/$name.json"
           done
-          jq -se 'length == 4 and (map(.summary.passed) | add) == 17 and all(.[];
+          test "$(find target/generated -name '*.json' | wc -l)" -eq 12
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities render-deltas | jq -bS . > target/deltas.json
+          "$MNCS_BIN" run-launcher bin/mncs-language capabilities render-index | jq -bS . > target/index.json
+          cmp docs/language-capability-deltas.json target/deltas.json
+          cmp docs/language-capabilities.json target/index.json
+
+          "$MNCS_BIN" abi examples/source/abi-view-returns.mncs > target/views.json
+          "$MNCS_BIN" run-launcher bin/mncs-language host-bindings python target/views.json > target/views.py
+          "$MNCS_BIN" run-launcher bin/mncs-language host-bindings rust target/views.json > target/views.rs
+          grep -Fq 'def slice02(' target/views.py
+          grep -Fq 'pub fn slice02(' target/views.rs
+          if [ "$RUNNER_OS" = Linux ]; then
+            "$MNCS_BIN" run-launcher bin/mncs-language test-process-lifecycle
+          fi
+          for suite in first-class host-bindings capabilities conformance; do
+            "$MNCS_BIN" run-launcher bin/mncs-language "test-$suite" > "target/suites/$suite.json"
+          done
+          jq -se 'length == 4 and (map(.summary.passed) | add) == 18 and all(.[];
             .verdict == "PASS" and .summary.passed == .selection.available_test_count
             and .selection.available_test_count > 0
-            and .execution.fallback == false and .execution.host_subprocesses == 0)' target/*.json
+            and .execution.fallback == false and .execution.host_subprocesses == 0)' target/suites/*.json
 
           "$MNCS_BIN" run-launcher bin/mncs-language rfc-docs > target/rfc-conformance.md
           diff -u docs/rfc-conformance.md target/rfc-conformance.md

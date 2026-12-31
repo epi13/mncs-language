@@ -48,19 +48,14 @@
       ],
       "invalidation_dependencies": [
         ".mncs/stdlib-pin.json",
-        "tests/process_lifecycle_effect.mncs"
+        "tests/process_lifecycle_effect.mncs",
+        "tests/process_lifecycle_effect.json",
+        "bin/mncs-language"
       ],
       "executor": {
-        "provider": "mncs-test",
-        "kind": "native_first_class_test",
-        "entrypoint": "bin/mncs-language test-process-lifecycle",
-        "source_paths": [
-          "tests/process_lifecycle_effect.mncs"
-        ],
-        "library_paths": [
-          "../mncs-test/native"
-        ],
-        "verifier_identity": "mncs-test-runner/0.2.1"
+        "provider": "mncs-language",
+        "kind": "external_integration",
+        "entrypoint": "bin/mncs-language test-process-lifecycle"
       },
       "evidence_identity": {
         "subject_fields": [
@@ -72,9 +67,8 @@
           "definition_identity"
         ],
         "execution_fields": [
-          "test_case_identity",
+          "execution_identity",
           "executor_identity",
-          "verifier_identity",
           "invalidation_identity"
         ]
       }

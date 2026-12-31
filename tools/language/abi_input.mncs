@@ -1,0 +1,137 @@
+mncs 0.19;
+
+// Decode the compiler's 0.1 ABI. Function names are object keys, not an
+// array of Binding records. Inspect the sorted keys and resolve each entry
+// by JSON pointer. Descriptors retain their shape until type selection.
+module language.abi_input;
+use language.host_bindings_core as hb;
+use language.paged_writer as pw;
+use mncs.std.hex.v1 as hex;
+
+record Wire {
+    schema_version: [byte; up_to 32], interface_identity: [byte; up_to 128],
+    module_name: [byte; up_to 128], typed_call_schema_version: [byte; up_to 64],
+    functions: [[byte; up_to 4096]; up_to 1024], composites: [[byte; up_to 4096]; up_to 1024]
+}
+record Keys { is_object: bool, keys: [[byte; up_to 128]; up_to 32] }
+record Rows { items: [Keys; up_to 1] }
+record MapView { rows: Rows }
+record TypeRow { is_object: bool, keys: [[byte; up_to 32]; up_to 1], value: [[byte; up_to 4096]; up_to 16] }
+record Descriptors { kind: [byte; up_to 16], items: [TypeRow; up_to 16] }
+record Callable {
+    declaring_module: [byte; up_to 128], input_names: [[byte; up_to 128]; up_to 16],
+    inputs: Descriptors, outputs: Descriptors
+}
+
+fn keys(pages: [[byte; up_to 4096]; up_to 1024]) -> (result: Keys)
+    capability records
+    effect structured_read authorized_by records
+{
+    iterate i over pages carrying buf: pw.PagedWriter = pw.append_bytes(pw.open(),[123,34,114,111,119,115,34,58,91]) {
+        next buf = pw.append_bytes(buf,pages[i]);
+    }
+    let wrapped: pw.PagedWriter = pw.append_bytes(buf,[93,125]);
+    let view: MapView = structured_decode_project(pw.finish(wrapped),[],[123,34,114,111,119,115,34,58,123,34,105,110,115,112,101,99,116,34,58,34,114,111,119,115,34,125,125]);
+    return view.rows.items[0];
+}
+
+fn safe(s: [byte; up_to 128], dotted: bool) -> (result: bool) {
+    if s.len == 0 { return false; }
+    iterate i over s carrying valid: bool = true {
+        let c: byte = s[i];
+        if !(hb.is_ident_char(c) || (dotted && c == 46)) { return false; }
+        next valid = valid;
+    }
+    return valid;
+}
+
+fn descriptor(row: TypeRow) -> (result: hb.TypeDesc)
+    capability records
+    effect structured_read authorized_by records
+{
+    let empty: hb.TypeDesc = hb.TypeDesc { kind: 0, elem_kind: 0, name: [], elem_name: [] };
+    if !row.is_object || row.keys.len != 1 || row.value.len == 0 { return empty; }
+    let key: [byte; up_to 32] = row.keys[0];
+    if key == [109,97,115,107] { return hb.TypeDesc { ..empty, kind: 11 }; }
+    // Compound user values use the owned JSON transport. No nonexistent
+    // host-side record or enum declaration may be referenced.
+    if key == [114,101,99,111,114,100] || key == [102,105,110,105,116,101] { return empty; }
+    let container: u64 = select(key == [118,105,101,119],8,select(key == [115,101,113,117,101,110,99,101],9,select(key == [118,101,99,116,111,114],10,0)));
+    if container == 0 && key != [115,99,97,108,97,114] { return empty; }
+    let ptr: [byte; up_to 1024] = select(container == 8,[47,118,105,101,119],select(container == 9,[47,115,101,113,117,101,110,99,101],select(container == 10,[47,118,101,99,116,111,114],[47,115,99,97,108,97,114])));
+    let raw: [[byte; up_to 4096]; up_to 1024] = row.value;
+    let primitive: u64 = element_kind(raw, ptr, container);
+    if container > 0 { return hb.TypeDesc { ..empty, kind: container, elem_kind: primitive }; }
+    return hb.TypeDesc { ..empty, kind: primitive };
+}
+
+record Scalar { semantic_type: [[byte; up_to 4096]; up_to 16] }
+record Collection { element: [[byte; up_to 4096]; up_to 16] }
+fn element_kind(raw: [[byte; up_to 4096]; up_to 1024], ptr: [byte; up_to 1024], container: u64) -> (result: u64)
+    capability records
+    effect structured_read authorized_by records
+{
+    if container == 0 {
+        let value: Scalar = structured_decode_project(raw,ptr,[123,34,115,101,109,97,110,116,105,99,95,116,121,112,101,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+        return basic(value.semantic_type[0]);
+    }
+    let collection: Collection = structured_decode_project(raw,ptr,[123,34,101,108,101,109,101,110,116,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+    return basic(collection.element[0]);
+}
+fn starts(s: [byte; up_to 4096], part: [byte; up_to 64]) -> (result: bool) {
+    if s.len < part.len { return false; }
+    return s[0..part.len] == part;
+}
+fn basic(token: [byte; up_to 4096]) -> (result: u64) {
+    if starts(token,[34,98,111,111,108,34]) || starts(token,[34,98,111,111,108,101,97,110,34]) { return 1; }
+    if starts(token,[34,98,121,116,101,34]) { return 4; }
+    if starts(token,[123,34,102,108,111,97,116,34,58]) { return 5; }
+    if starts(token,[123,34,105,110,116,101,103,101,114,34,58]) {
+        iterate i up_to 64 carrying k: u64 = 2 {
+            if i >= token.len { return k; }
+            if starts(token[i..token.len],[34,115,105,103,110,101,100,34,58,102,97,108,115,101]) { return 3; }
+            next k = k;
+        }
+        return k;
+    }
+    return 0;
+}
+
+fn read(path: [byte; up_to 1024]) -> (result: hb.AbiDoc)
+    capability records
+    effect structured_read authorized_by records
+{
+    let doc: Wire = structured_project(path,[48,46,49],[123,34,109,111,100,117,108,101,95,110,97,109,101,34,58,34,109,111,100,117,108,101,34,44,34,102,117,110,99,116,105,111,110,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,99,111,109,112,111,115,105,116,101,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+    let bad: hb.AbiDoc = hb.AbiDoc { schema_version: doc.schema_version, interface_identity: doc.interface_identity,
+        module_name: doc.module_name, typed_call_schema_version: doc.typed_call_schema_version,
+        functions: [], composites: [], valid: false, error: [105,110,118,97,108,105,100,32,99,111,109,112,105,108,101,114,32,65,66,73] };
+    let names: Keys = keys(doc.functions);
+    let types: Keys = keys(doc.composites);
+    if !names.is_object || !types.is_object || !safe(doc.module_name,true) || doc.interface_identity.len != 64
+        || !hex.is_valid_hex(doc.interface_identity) || doc.typed_call_schema_version != [109,110,99,115,46,116,121,112,101,100,45,99,97,108,108,47,49] { return bad; }
+    let t: hb.TypeDesc = hb.TypeDesc { kind: 0, elem_kind: 0, name: [], elem_name: [] };
+    let blank: hb.FunctionDef = hb.FunctionDef { name: [], declaring_module: [], input_names: [], inputs: [], outputs: [] };
+    iterate i over names.keys carrying funcs: [hb.FunctionDef;32] = [blank;32] {
+        let name: [byte; up_to 128] = names.keys[i];
+        if !safe(name,false) { return bad; }
+        let zeros: [byte; 1024] = [0;1024];
+        let slash: [byte; 1024] = replace(zeros,0,47);
+        let ptr: [byte; 1024] = copy_span(slash,1,name,0,name.len);
+        let f: Callable = structured_decode_project(doc.functions,ptr[0..1+name.len],
+            [123,34,105,110,112,117,116,115,34,58,123,34,105,110,115,112,101,99,116,34,58,34,114,111,119,115,34,125,44,34,105,110,112,117,116,115,46,105,116,101,109,115,46,42,46,118,97,108,117,101,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,111,117,116,112,117,116,115,34,58,123,34,105,110,115,112,101,99,116,34,58,34,114,111,119,115,34,125,44,34,111,117,116,112,117,116,115,46,105,116,101,109,115,46,42,46,118,97,108,117,101,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+        if !safe(f.declaring_module,true) || f.inputs.kind != [97,114,114,97,121] || f.outputs.kind != [97,114,114,97,121]
+            || f.input_names.len != f.inputs.items.len || f.outputs.items.len != 1 { return bad; }
+        iterate j over f.inputs.items carrying args: [hb.TypeDesc;16] = [t;16] {
+            if !safe(f.input_names[j],false) { return bad; }
+            next args = replace(args,j,descriptor(f.inputs.items[j]));
+        }
+        let item: hb.FunctionDef = hb.FunctionDef { name: name, declaring_module: f.declaring_module,
+            input_names: f.input_names, inputs: args[0..f.input_names.len], outputs: [descriptor(f.outputs.items[0])] };
+        next funcs = replace(funcs,i,item);
+    }
+    let composite: hb.CompositeDef = hb.CompositeDef { is_finite: false, name: [], variants: [], fields: [] };
+    iterate i over types.keys carrying composites: [hb.CompositeDef;32] = [composite;32] {
+        next composites = replace(composites,i,hb.CompositeDef { ..composite, name: types.keys[i] });
+    }
+    return hb.AbiDoc { ..bad, functions: funcs[0..names.keys.len], composites: composites[0..types.keys.len], valid: true, error: [] };
+}

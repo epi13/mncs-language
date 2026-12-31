@@ -25,7 +25,22 @@ while the runtime remains responsible for enforcing declared lengths and view
 capacities. The binding therefore owns the transport spelling without
 duplicating the language's semantic policy.
 
-Python bindings use the trusted `mncs execute` entrypoint. Rust bindings use
-`mncs-embed::Session` and decode generated nominal records and enums. Neither
+Python bindings invoke `mncs call`. Rust bindings use
+`mncs-embed::Session` for typed calls. Compound nominal values use the owned JSON transport. Neither
 binding owns semantic policy or family topology; they only provide typed host
 ergonomics around language-owned metadata.
+
+
+## Generate from compiler metadata
+
+```bash
+mkdir -p target
+"$MNCS_BIN" abi examples/source/abi-view-returns.mncs > target/views.json
+bin/mncs-language host-bindings python target/views.json > target/views.py
+bin/mncs-language host-bindings rust target/views.json > target/views.rs
+```
+
+The native reader accepts the compiler's schema 0.1 function map with
+`mncs.typed-call/1` and one output per callable. Keep generated host
+artifacts in a disposable output directory. They are interoperability
+outputs and are never used to implement Language tooling.

@@ -57,3 +57,14 @@ test stdlib_bundle_pin_rejects_missing_stale_and_mismatched() -> (result: TestRe
     let hy_ok: bool = cap.is_private_elaborate([101, 108, 97, 98, 111, 114, 97, 116, 101, 95, 102, 111, 111]) && !cap.is_private_elaborate([99, 111, 112, 121, 95, 115, 112, 97, 110]);
     return from_assertion(equals_bool(true, exact_ok && missing_fail && stale_fail && count_fail && hy_ok, 8205));
 }
+
+test interior_gap_and_invalid_retention_are_rejected() -> (result: TestResult) {
+    let a: cap.DeltaSummary = cap.DeltaSummary { previous_content_identity: [97], current_content_identity: [98],
+        from_profile: [49], to_profile: [49] };
+    let b: cap.DeltaSummary = cap.DeltaSummary { ..a, previous_content_identity: [99], current_content_identity: [100] };
+    let broken: cap.DeltaState = cap.DeltaState { ok: true, error: [], retention: 8, deltas: [a,b] };
+    let invalid: cap.DeltaState = cap.DeltaState { ..broken, retention: 0, deltas: [] };
+    let ok: bool = !cap.check_linkage(broken,[100]) && !cap.check_linkage(invalid,[100])
+        && !cap.check_linkage(cap.DeltaState { ..broken, deltas: [a] },[]);
+    return from_assertion(equals_bool(true,ok,8206));
+}

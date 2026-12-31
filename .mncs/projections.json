@@ -210,7 +210,10 @@
         "version": "2",
         "schema_version": "mncs.semantic-state/1",
         "launcher": "bin/mncs-language",
-        "route": "capabilities"
+        "route": "capabilities",
+        "arguments": [
+          "render-deltas"
+        ]
       },
       "provider_capability": "mncs-language:capability-index",
       "policy": "ambient-safe",
@@ -229,7 +232,9 @@
       "renderer_sources": [
         "bin/mncs-language",
         "tools/capabilities.mncs",
-        "tools/language/capabilities_core.mncs"
+        "tools/language/capabilities_core.mncs",
+        "tools/capabilities.json",
+        "tools/language/paged_writer.mncs"
       ]
     },
     {
@@ -297,7 +302,10 @@
         "version": "2",
         "schema_version": "mncs.semantic-state/1",
         "launcher": "bin/mncs-language",
-        "route": "capabilities"
+        "route": "capabilities",
+        "arguments": [
+          "render-index"
+        ]
       },
       "provider_capability": "mncs-language:capability-index",
       "policy": "ambient-safe",
@@ -351,7 +359,9 @@
       "renderer_sources": [
         "bin/mncs-language",
         "tools/capabilities.mncs",
-        "tools/language/capabilities_core.mncs"
+        "tools/language/capabilities_core.mncs",
+        "tools/capabilities.json",
+        "tools/language/paged_writer.mncs"
       ]
     }
   ]

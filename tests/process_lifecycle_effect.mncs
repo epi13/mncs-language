@@ -2,8 +2,7 @@ mncs 0.19;
 module mncs.language.process_lifecycle_smoke;
 use mncs.std.process.v1 as process;
 use mncs.std.process.v1;
-use mncs.test.assertions;
-use mncs.test.suite;
+use mncs.std.application.v1 as app;
 
 fn request() -> (result: process.ProcessRequest) {
     return process.ProcessRequest {
@@ -42,18 +41,30 @@ fn is_running(status: process.ProcessStatus) -> (result: bool) {
     };
 }
 
-test cancellation_is_reaped() -> (result: TestResult)
+fn cancellation_is_reaped() -> (result: bool)
     capability process_capability
     effect process_run authorized_by process_capability
 {
     let started: process.ProcessStartResult = process.start(request());
+    if !started.has_handle { return false; }
     let before: process.ProcessObservation = process.observe(started.handle);
     let requested: process.ProcessObservation = process.cancel(started.handle);
     let after: process.ProcessObservation = process.reap(started.handle);
-    return from_assertion(equals_bool(
-        true,
-        started.has_handle && is_running(before.status) && before.observation_complete && requested.cancellation_requested &&
-        after.cancellation_complete && after.cleanup_complete && after.tree_empty && after.launcher_reaped,
-        7101
-    ));
+    return is_running(before.status) && before.observation_complete && requested.cancellation_requested
+        && after.cancellation_complete && after.cleanup_complete && after.tree_empty && after.launcher_reaped;
+}
+
+// A granted application can exercise the real process provider. The test
+// command has no process grant, so running this as a pure test is unsupported.
+fn main(ctx: ApplicationContext) -> (result: ApplicationExit)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    if ctx.argv_count != 0 || ctx.argv.len != 0 {
+        return app.failure([97, 114, 103, 118], 2);
+    }
+    if !cancellation_is_reaped() {
+        return app.failure([99, 97, 110, 99, 101, 108, 108, 97, 116, 105, 111, 110, 95, 105, 115, 95, 114, 101, 97, 112, 101, 100, 32, 102, 97, 105, 108, 101, 100, 10], 1);
+    }
+    return app.success([80, 65, 83, 83, 32, 99, 97, 110, 99, 101, 108, 108, 97, 116, 105, 111, 110, 95, 105, 115, 95, 114, 101, 97, 112, 101, 100, 10]);
 }

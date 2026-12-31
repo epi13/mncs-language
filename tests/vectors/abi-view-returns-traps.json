@@ -1,0 +1,13 @@
+{
+  "schema_version": "mncs.language-vectors/1",
+  "name": "abi-view-returns-traps",
+  "subject": "examples.abi.view_returns",
+  "budget": 4096,
+  "early_budget": true,
+  "extended": false,
+  "newline": true,
+  "vectors": [
+    {"label":"pick_oob","target":"pick","args":[{"kind":"bytes","data":[5,6,7,8]},{"kind":"u64","data":[9]}],"want":[],"status":"","effect_name":""},
+    {"label":"rev_slice","target":"rev_slice","args":[{"kind":"bytes","data":[5,6,7,8]}],"want":[],"status":"","effect_name":""}
+  ]
+}

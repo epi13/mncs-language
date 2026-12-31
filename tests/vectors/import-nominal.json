@@ -1,0 +1,21 @@
+{
+  "schema_version": "mncs.language-vectors/1",
+  "name": "import-nominal",
+  "subject": "test.nominal.consumer",
+  "budget": 8192,
+  "early_budget": true,
+  "extended": false,
+  "newline": true,
+  "vectors": [
+    {"label":"launch","target":"launch","args":[{"kind":"bool","data":[1]}],"want":[{"kind":"transport","data":[1,1]}],"status":"returned","effect_name":""},
+    {"label":"launch_unarmed","target":"launch","args":[{"kind":"bool","data":[0]}],"want":[{"kind":"transport","data":[0,1]}],"status":"returned","effect_name":""},
+    {"label":"launch_qualified","target":"launch_qualified","args":[{"kind":"bool","data":[1]}],"want":[{"kind":"transport","data":[1,1]}],"status":"returned","effect_name":""},
+    {"label":"describe_idle","target":"describe","args":[{"kind":"transport","data":[1,0]}],"want":[{"kind":"bool","data":[0]}],"status":"returned","effect_name":""},
+    {"label":"describe_playing","target":"describe","args":[{"kind":"transport","data":[0,1]}],"want":[{"kind":"bool","data":[1]}],"status":"returned","effect_name":""},
+    {"label":"phase_of","target":"phase_of","args":[{"kind":"transport","data":[1,2]}],"want":[{"kind":"phase","data":[2]}],"status":"returned","effect_name":""},
+    {"label":"cycle","target":"cycle","args":[{"kind":"transport","data":[1,1]},{"kind":"event","data":[1]}],"want":[{"kind":"transport","data":[0,0]}],"status":"returned","effect_name":""},
+    {"label":"disarm_after_stop","target":"disarm_after_stop","args":[{"kind":"transport","data":[1,1]}],"want":[{"kind":"bool","data":[0]}],"status":"returned","effect_name":""},
+    {"label":"arm_then_playing","target":"arm_then_playing","args":[{"kind":"bool","data":[0]}],"want":[{"kind":"bool","data":[1]}],"status":"returned","effect_name":""},
+    {"label":"echo_it","target":"echo_it","args":[{"kind":"phase","data":[1]}],"want":[{"kind":"phase","data":[1]}],"status":"returned","effect_name":""}
+  ]
+}

@@ -42,11 +42,15 @@ fn invoke(program: [byte; up_to 1024], cwd: [byte; up_to 1024], args: [[byte; up
     return process_run(request);
 }
 
+record Observation { case_id: [byte; up_to 256], status: [byte; up_to 64] }
+
 fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
+    capability records
+    effect structured_read authorized_by records
     capability compiler
     effect process_run authorized_by compiler
 {
-    if ctx.argv_count != ctx.argv.len || ctx.argv.len < 3 {
+    if ctx.argv_count != ctx.argv.len || ctx.argv.len != 3 {
         return PagedApplicationExit {
             stdout: [],
             stderr: [117, 115, 97, 103, 101, 58, 32, 114, 117, 110, 45, 102, 114, 111, 122, 101, 110, 45, 101, 120, 112, 101, 114, 105, 109, 101, 110, 116, 32, 60, 109, 110, 99, 115, 62, 32, 60, 97, 114, 116, 105, 102, 97, 99, 116, 62, 32, 60, 99, 111, 114, 112, 117, 115, 62],
@@ -58,12 +62,18 @@ fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
         ctx.current_dir,
         [[101, 120, 112, 101, 114, 105, 109, 101, 110, 116], [101, 120, 101, 99, 117, 116, 101], ctx.argv[1], ctx.argv[2]]
     );
-    if !res.has_exit_code || res.exit_code != 0 || res.timed_out || res.stdout_truncated || res.stdout.len == 0 {
+    if !res.has_exit_code || res.exit_code != 0 || res.timed_out || res.stderr_truncated || res.stdout_truncated || res.stdout.len == 0 {
         return PagedApplicationExit {
             stdout: [],
             stderr: [102, 114, 111, 122, 101, 110, 32, 101, 120, 112, 101, 114, 105, 109, 101, 110, 116, 32, 101, 120, 101, 99, 117, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100],
             exit_code: 1
         };
+    }
+    // Keep negative observations intact. Empty, malformed or truncated
+    // output cannot establish that an experiment executed.
+    let rows: [Observation; up_to 1024] = structured_decode(res.stdout,[]);
+    if rows.len == 0 {
+        return PagedApplicationExit { stdout: [], stderr: [101,109,112,116,121,32,111,98,115,101,114,118,97,116,105,111,110,115], exit_code: 1 };
     }
     return PagedApplicationExit {
         stdout: res.stdout,

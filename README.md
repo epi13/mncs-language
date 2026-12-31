@@ -1,6 +1,6 @@
 # MNCS Language
 
-[Language specification](spec/README.md) · [Source profiles](spec/source-profile-registry.json) · [RFCs](rfcs/) · [Examples](examples/source/) · [Library](library/)
+[Language specification](spec/README.md) · [Source profiles](spec/source-profile-registry.json) · [RFCs](rfcs/) · [Examples](examples/source/) · [Standard library](https://github.com/epi13/mncs-stdlib)
 
 ## Where to build and run MNCS
 
@@ -9,9 +9,12 @@ development, bootstrap and backend work. Follow its [current native build
 guide](https://github.com/epi13/mncs-compiler/blob/main/docs/GENERATION-10.md)
 and record the compiler revision with execution results.
 
-This repository owns language semantics, profiles, libraries and examples.
-Run the checks below with Python 3. They verify the source inventory and host
-binding generator. Compiler conformance requires a separate compiler run.
+This repository owns language semantics, profiles, conformance examples
+and native tooling. [mncs-stdlib](https://github.com/epi13/mncs-stdlib)
+owns the standard library. Use its verified bundle at the revision in
+[`.mncs/stdlib-pin.json`](.mncs/stdlib-pin.json). The
+[local setup and checks](CONTRIBUTING.md#local-checks) require Gen-10
+and the native test assertions.
 
 <!-- MNCS:generated:begin -->
 ## Project entry

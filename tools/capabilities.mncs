@@ -11,6 +11,7 @@ use mncs.std.application.v1 as app;
 use mncs.std.process.v1 as proc;
 use language.paged_writer as pw;
 use language.capabilities_core as cap;
+use mncs.std.hex.v1 as hex;
 
 record StdlibPin {
     schema_version: [byte; up_to 64],
@@ -45,6 +46,9 @@ record CapModule {
 }
 
 record CapExample {
+    compiler_source_identity: [byte; up_to 128],
+    topics: [[byte; up_to 128]; up_to 16],
+    verification: [byte; up_to 256],
     identity: [byte; up_to 128],
     path: [byte; up_to 256],
     profile: [byte; up_to 64],
@@ -70,6 +74,7 @@ record ProjectionFlags {
 }
 
 record CapIndex {
+    profile_registry_identity: [byte; up_to 128],
     schema_version: [byte; up_to 64],
     generator_identity: [byte; up_to 128],
     language: [byte; up_to 32],
@@ -83,20 +88,6 @@ record CapIndex {
     provenance: [ProvenanceItem; up_to 128],
     projections: ProjectionFlags,
     content_identity: [byte; up_to 128]
-}
-
-record DeltaEntry {
-    previous_content_identity: [byte; up_to 128],
-    current_content_identity: [byte; up_to 128],
-    from_profile: [byte; up_to 32],
-    to_profile: [byte; up_to 32]
-}
-
-record DeltaHistory {
-    schema_version: [byte; up_to 64],
-    retention: u64,
-    deltas: [DeltaEntry; up_to 16],
-    history_identity: [byte; up_to 128]
 }
 
 fn invoke(program: [byte; up_to 1024], cwd: [byte; up_to 1024], args: [[byte; up_to 1024]; up_to 256]) -> (result: ProcessCapture)
@@ -178,99 +169,286 @@ fn projections_all_true(p: ProjectionFlags) -> (result: bool) {
         && p.profile_compatibility && p.provenance && p.symbol && p.topic;
 }
 
-fn verify_examples_live(compiler_bin: [byte; up_to 1024], cwd: [byte; up_to 1024], examples: [CapExample; up_to 16]) -> (result: bool)
+record PagedApplicationExit {
+    stdout: [[byte; up_to 4096]; up_to 1024], stderr: [byte; up_to 1024], exit_code: i64
+}
+fn failure(msg: [byte; up_to 1024], code: i64) -> (result: PagedApplicationExit) {
+    return PagedApplicationExit { stdout: [], stderr: msg, exit_code: code };
+}
+fn emit(w: pw.PagedWriter) -> (result: PagedApplicationExit) {
+    if !w.ok { return failure([112,114,111,106,101,99,116,105,111,110,32,111,118,101,114,102,108,111,119], 1); }
+    return PagedApplicationExit { stdout: pw.finish(pw.put_byte(w,10)), stderr: [], exit_code: 0 };
+}
+fn digest_at(raw: [byte; up_to 4096], pos: u64) -> (result: [byte; up_to 128]) {
+    let blank: [byte; 32] = [0; 32];
+    if pos >= raw.len / 32 { return []; }
+    let value: [byte; 32] = copy_span(blank,0,raw,pos*32,32);
+    return hex.format_sha256_id(value);
+}
+fn field(w: pw.PagedWriter, name: [byte; up_to 4096], pages: [[byte; up_to 4096]; up_to 1024]) -> (result: pw.PagedWriter) {
+    iterate i over pages carrying acc: pw.PagedWriter = pw.append_bytes(w,name) {
+        next acc = pw.append_bytes(acc,pages[i]);
+    }
+    return acc;
+}
+// structured_encode terminates JSON with LF. The identity covers compact
+// JSON only, including the original nested fields and no trailing newline.
+fn compact(w: pw.PagedWriter, pages: [[byte; up_to 4096]; up_to 1024]) -> (result: pw.PagedWriter) {
+    if pages.len == 0 { return pw.PagedWriter { ..w, ok: false }; }
+    let tail: [byte; up_to 4096] = pages[pages.len-1];
+    if tail.len == 0 { return pw.PagedWriter { ..w, ok: false }; }
+    let head: pw.PagedWriter = field(w,[],pages[0..pages.len-1]);
+    return pw.append_bytes(head,tail[0..tail.len-1]);
+}
+fn identify(w: pw.PagedWriter) -> (result: [byte; up_to 128])
+    capability records
+    effect sha256_digest authorized_by records
+{
+    if !w.ok { return []; }
+    return hex.format_sha256_id(sha256_pages(pw.finish(w)));
+}
+record CompilerOrigin {
+    inventory_identity: [byte; up_to 128], kind: [byte; up_to 64],
+    path: [byte; up_to 256], source_identity: [byte; up_to 256]
+}
+record Report {
+    source_artifact_identity: [byte; up_to 128], inventory_identity: [byte; up_to 128],
+    source_profile: [byte; up_to 64]
+}
+record Updates {
+    rows: [CapExample; 16], count: u64, changed: [[byte; up_to 128]; 16], changes: u64, ok: bool
+}
+fn refresh_examples(bin: [byte; up_to 1024], cwd: [byte; up_to 1024], old: [CapExample; up_to 16],
+    hashes: [byte; up_to 4096]) -> (result: Updates)
     capability compiler
     effect process_run authorized_by compiler
+    capability records
+    effect structured_read authorized_by records
 {
-    iterate i over examples carrying ok: bool = true {
-        if !ok { return false; }
-        let p: [byte; up_to 1024] = examples[i].path;
-        let res: ProcessCapture = invoke(compiler_bin, cwd, [[100, 101, 99, 108, 97, 114, 97, 116, 105, 111, 110, 45, 105, 110, 118, 101, 110, 116, 111, 114, 121], p, [45, 45, 115, 121, 110, 116, 97, 120, 45, 111, 110, 108, 121]]);
-        next ok = ran(res) && res.stdout.len > 0;
+    let empty: [byte; up_to 128] = [];
+    let state: Updates = Updates { rows: [old[0]; 16], count: old.len, changed: [empty;16], changes: 0, ok: true };
+    iterate i over old carrying acc: Updates = state {
+        let src: CapExample = old[i];
+        let p: [byte; up_to 1024] = src.path;
+        let res: ProcessCapture = invoke(bin,cwd,[[100,101,99,108,97,114,97,116,105,111,110,45,105,110,118,101,110,116,111,114,121],p,[45,45,115,121,110,116,97,120,45,111,110,108,121]]);
+        if !ran(res) || res.stdout.len == 0 { return Updates { ..acc, ok: false }; }
+        let valid: bool = structured_decode(res.stdout,[47,118,97,108,105,100]);
+        let inv: Report = structured_decode(res.stdout,[47,105,110,118,101,110,116,111,114,121]);
+        if !valid || inv.inventory_identity.len != 71 { return Updates { ..acc, ok: false }; }
+        let fresh: CapExample = CapExample { ..src, source_identity: digest_at(hashes,i+2),
+            compiler_source_identity: inv.source_artifact_identity, profile: inv.source_profile,
+            inventory_identity: inv.inventory_identity };
+        let changed: bool = fresh.source_identity != src.source_identity || fresh.inventory_identity != src.inventory_identity
+            || fresh.compiler_source_identity != src.compiler_source_identity || fresh.profile != src.profile;
+        next acc = Updates { ..acc, rows: replace(acc.rows,i,fresh),
+            changed: select(changed,replace(acc.changed,acc.changes,src.identity),acc.changed),
+            changes: acc.changes + select(changed,1,0) };
     }
-    return ok;
+    return acc;
 }
-
-fn main(ctx: ApplicationContext) -> (result: ApplicationExit)
+fn provenance(w: pw.PagedWriter, idx: CapIndex, fresh: Updates, generator: [byte; up_to 128]) -> (result: pw.PagedWriter)
+    capability records
+    effect structured_write authorized_by records
+{
+    iterate i over idx.provenance carrying acc: pw.PagedWriter = pw.put_byte(w,91) {
+        let row: ProvenanceItem = idx.provenance[i];
+        let sep: pw.PagedWriter = select(i==0,acc,pw.put_byte(acc,44));
+        iterate j up_to 16 carrying source: [byte; up_to 256] = row.source_identity {
+            next source = select(j < fresh.count && row.path == fresh.rows[j].path,fresh.rows[j].source_identity,source);
+        }
+        let updated: ProvenanceItem = ProvenanceItem { ..row, source_identity: select(row.kind == [112,114,111,106,101,99,116,105,111,110,95,103,101,110,101,114,97,116,111,114],generator,source) };
+        let compiler_row: CompilerOrigin = CompilerOrigin { inventory_identity: idx.compiler_inventory_identity,
+            path: row.path, kind: row.kind, source_identity: row.source_identity };
+        next acc = compact(sep,select(row.kind == [99,111,109,112,105,108,101,114,95,108,97,110,103,117,97,103,101,95,105,110,118,101,110,116,111,114,121],structured_encode(compiler_row),structured_encode(updated)));
+    }
+    return pw.put_byte(acc,93);
+}
+record Fields {
+    capsule: [[byte; up_to 4096]; up_to 1024],
+    compiler_inventory: [[byte; up_to 4096]; up_to 1024],
+    compiler_inventory_identity: [[byte; up_to 4096]; up_to 1024],
+    current_profile: [[byte; up_to 4096]; up_to 1024],
+    examples: [[byte; up_to 4096]; up_to 1024],
+    generator_identity: [[byte; up_to 4096]; up_to 1024],
+    intrinsics: [[byte; up_to 4096]; up_to 1024],
+    language: [[byte; up_to 4096]; up_to 1024],
+    library_modules: [[byte; up_to 4096]; up_to 1024],
+    profile_registry_identity: [[byte; up_to 4096]; up_to 1024],
+    profiles: [[byte; up_to 4096]; up_to 1024],
+    projections: [[byte; up_to 4096]; up_to 1024],
+    provenance: [[byte; up_to 4096]; up_to 1024],
+    stdlib_bundle_identity: [[byte; up_to 4096]; up_to 1024],
+    topics: [[byte; up_to 4096]; up_to 1024]
+}
+// Retain full provider-owned JSON, including fields outside the validation views.
+fn read_fields() -> (result: Fields)
+    capability records
+    effect structured_read authorized_by records
+{
+    let policy: [byte; up_to 1024] = [123,34,99,97,112,115,117,108,101,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,99,111,109,112,105,108,101,114,95,105,110,118,101,110,116,111,114,121,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,99,111,109,112,105,108,101,114,95,105,110,118,101,110,116,111,114,121,95,105,100,101,110,116,105,116,121,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,99,117,114,114,101,110,116,95,112,114,111,102,105,108,101,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,101,120,97,109,112,108,101,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,103,101,110,101,114,97,116,111,114,95,105,100,101,110,116,105,116,121,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,105,110,116,114,105,110,115,105,99,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,108,97,110,103,117,97,103,101,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,108,105,98,114,97,114,121,95,109,111,100,117,108,101,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,112,114,111,102,105,108,101,95,114,101,103,105,115,116,114,121,95,105,100,101,110,116,105,116,121,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,112,114,111,102,105,108,101,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,112,114,111,106,101,99,116,105,111,110,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,112,114,111,118,101,110,97,110,99,101,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,115,116,100,108,105,98,95,98,117,110,100,108,101,95,105,100,101,110,116,105,116,121,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,116,111,112,105,99,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125];
+    return structured_project([100,111,99,115,47,108,97,110,103,117,97,103,101,45,99,97,112,97,98,105,108,105,116,105,101,115,46,106,115,111,110],[109,110,99,115,46,108,97,110,103,117,97,103,101,45,99,97,112,97,98,105,108,105,116,105,101,115,47,49],policy);
+}
+fn index_document(f: Fields, id: [byte; up_to 128], examples: [[byte; up_to 4096]; up_to 1024], sources: [[byte; up_to 4096]; up_to 1024]) -> (result: pw.PagedWriter) {
+    let w0: pw.PagedWriter = pw.put_byte(pw.open(),123);
+    let w1: pw.PagedWriter = field(w0,[34,99,97,112,115,117,108,101,34,58],f.capsule);
+    let w2: pw.PagedWriter = field(w1,[44,34,99,111,109,112,105,108,101,114,95,105,110,118,101,110,116,111,114,121,34,58],f.compiler_inventory);
+    let w3: pw.PagedWriter = field(w2,[44,34,99,111,109,112,105,108,101,114,95,105,110,118,101,110,116,111,114,121,95,105,100,101,110,116,105,116,121,34,58],f.compiler_inventory_identity);
+    let w4: pw.PagedWriter = select(id.len==0,w3,pw.put_byte(pw.append_bytes(pw.append_bytes(w3,[44,34,99,111,110,116,101,110,116,95,105,100,101,110,116,105,116,121,34,58,34]),id),34));
+    let w5: pw.PagedWriter = field(w4,[44,34,99,117,114,114,101,110,116,95,112,114,111,102,105,108,101,34,58],f.current_profile);
+    let w6: pw.PagedWriter = field(w5,[44,34,101,120,97,109,112,108,101,115,34,58],examples);
+    let w7: pw.PagedWriter = field(w6,[44,34,103,101,110,101,114,97,116,111,114,95,105,100,101,110,116,105,116,121,34,58],f.generator_identity);
+    let w8: pw.PagedWriter = field(w7,[44,34,105,110,116,114,105,110,115,105,99,115,34,58],f.intrinsics);
+    let w9: pw.PagedWriter = field(w8,[44,34,108,97,110,103,117,97,103,101,34,58],f.language);
+    let w10: pw.PagedWriter = field(w9,[44,34,108,105,98,114,97,114,121,95,109,111,100,117,108,101,115,34,58],f.library_modules);
+    let w11: pw.PagedWriter = field(w10,[44,34,112,114,111,102,105,108,101,95,114,101,103,105,115,116,114,121,95,105,100,101,110,116,105,116,121,34,58],f.profile_registry_identity);
+    let w12: pw.PagedWriter = field(w11,[44,34,112,114,111,102,105,108,101,115,34,58],f.profiles);
+    let w13: pw.PagedWriter = field(w12,[44,34,112,114,111,106,101,99,116,105,111,110,115,34,58],f.projections);
+    let w14: pw.PagedWriter = field(w13,[44,34,112,114,111,118,101,110,97,110,99,101,34,58],sources);
+    let w15: pw.PagedWriter = field(w14,[44,34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58],[[34,109,110,99,115,46,108,97,110,103,117,97,103,101,45,99,97,112,97,98,105,108,105,116,105,101,115,47,49,34]]);
+    let w16: pw.PagedWriter = field(w15,[44,34,115,116,100,108,105,98,95,98,117,110,100,108,101,95,105,100,101,110,116,105,116,121,34,58],f.stdlib_bundle_identity);
+    let w17: pw.PagedWriter = field(w16,[44,34,116,111,112,105,99,115,34,58],f.topics);
+    return pw.put_byte(w17,125);
+}
+record Names { added: [[byte; up_to 256]; up_to 512], removed: [[byte; up_to 256]; up_to 512] }
+record Diff { added: [[byte; up_to 128]; up_to 128], changed: [[byte; up_to 128]; up_to 128], removed: [[byte; up_to 128]; up_to 128] }
+record DeltaEntry {
+    previous_content_identity: [byte; up_to 128], current_content_identity: [byte; up_to 128],
+    from_profile: [byte; up_to 32], to_profile: [byte; up_to 32],
+    canonical_examples: Diff, capabilities: Names, effects: Names, exports: Names, intrinsics: Diff, modules: Diff, profiles: Diff
+}
+record Journal {
+    schema_version: [byte; up_to 64], retention: u64, deltas: [DeltaEntry; up_to 16]
+}
+record SignedJournal {
+    schema_version: [byte; up_to 64], retention: u64, deltas: [DeltaEntry; up_to 16], history_identity: [byte; up_to 128]
+}
+fn journal_id(j: Journal) -> (result: [byte; up_to 128])
+    capability records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    return identify(compact(pw.open(),structured_encode(j)));
+}
+fn update_history(j: Journal, idx: CapIndex, after: [byte; up_to 128], updates: Updates) -> (result: Journal) {
+    if idx.content_identity == after { return j; }
+    let none: Names = Names { added: [], removed: [] };
+    let same: Diff = Diff { added: [], changed: [], removed: [] };
+    let row: DeltaEntry = DeltaEntry { previous_content_identity: idx.content_identity, current_content_identity: after,
+        from_profile: idx.current_profile, to_profile: idx.current_profile,
+        canonical_examples: Diff { ..same, changed: updates.changed[0..updates.changes] },
+        capabilities: none, effects: none, exports: none, intrinsics: same, modules: same, profiles: same };
+    let drop: u64 = select(j.deltas.len == j.retention,1,0);
+    let keep: u64 = j.deltas.len - drop;
+    iterate i up_to 16 carrying rows: [DeltaEntry;16] = [row;16] {
+        let pos: u64 = select(i < keep,i+drop,0);
+        next rows = select(i < keep,replace(rows,i,j.deltas[pos]),rows);
+    }
+    return Journal { ..j, deltas: rows[0..keep+1] };
+}
+fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
+    capability inputs
+    effect host_read authorized_by inputs
+    effect sha256_digest authorized_by records
     capability compiler
     effect process_run authorized_by compiler
     capability records
     effect structured_read authorized_by records
     effect structured_write authorized_by records
 {
-    if ctx.argv_count != ctx.argv.len || ctx.argv.len < 3 {
-        return app.failure([117, 115, 97, 103, 101, 58, 32, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 32, 60, 99, 111, 109, 112, 105, 108, 101, 114, 45, 98, 105, 110, 62, 32, 60, 115, 116, 100, 108, 105, 98, 45, 98, 117, 110, 100, 108, 101, 62, 32, 60, 99, 104, 101, 99, 107, 62], 2);
+    if ctx.argv_count != ctx.argv.len || ctx.argv.len != 3 {
+        return failure([117, 115, 97, 103, 101, 58, 32, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 32, 60, 99, 111, 109, 112, 105, 108, 101, 114, 45, 98, 105, 110, 62, 32, 60, 115, 116, 100, 108, 105, 98, 45, 98, 117, 110, 100, 108, 101, 62, 32, 60, 99, 104, 101, 99, 107, 62], 2);
     }
     let compiler_bin: [byte; up_to 1024] = ctx.argv[0];
     let bundle_path: [byte; up_to 1024] = ctx.argv[1];
     let action: [byte; up_to 1024] = ctx.argv[2];
     if compiler_bin.len == 0 || compiler_bin == [117, 110, 115, 101, 116] {
-        return app.failure([77, 78, 67, 83, 95, 66, 73, 78, 32, 105, 115, 32, 114, 101, 113, 117, 105, 114, 101, 100], 2);
+        return failure([77, 78, 67, 83, 95, 66, 73, 78, 32, 105, 115, 32, 114, 101, 113, 117, 105, 114, 101, 100], 2);
     }
     if bundle_path.len == 0 || bundle_path == [117, 110, 115, 101, 116] {
-        return app.failure([77, 78, 67, 83, 95, 83, 84, 68, 76, 73, 66, 95, 66, 85, 78, 68, 76, 69, 32, 105, 115, 32, 114, 101, 113, 117, 105, 114, 101, 100], 2);
+        return failure([77, 78, 67, 83, 95, 83, 84, 68, 76, 73, 66, 95, 66, 85, 78, 68, 76, 69, 32, 105, 115, 32, 114, 101, 113, 117, 105, 114, 101, 100], 2);
     }
-    if action != [99, 104, 101, 99, 107] {
-        return app.failure([115, 117, 112, 112, 111, 114, 116, 101, 100, 32, 97, 99, 116, 105, 111, 110, 58, 32, 99, 104, 101, 99, 107], 2);
+    if action != [99,104,101,99,107] && action != [114,101,110,100,101,114,45,105,110,100,101,120] && action != [114,101,110,100,101,114,45,100,101,108,116,97,115] {
+        return failure([101,120,112,101,99,116,101,100,32,99,104,101,99,107,44,32,114,101,110,100,101,114,45,105,110,100,101,120,32,111,114,32,114,101,110,100,101,114,45,100,101,108,116,97,115],2);
     }
 
     // 1. Verify pinned stdlib bundle
     let pin: StdlibPin = structured_read([46, 109, 110, 99, 115, 47, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 46, 106, 115, 111, 110], [109, 110, 99, 115, 46, 115, 116, 100, 108, 105, 98, 45, 112, 105, 110, 47, 49]);
     let verified: ProcessCapture = invoke(compiler_bin, ctx.current_dir, [[98, 117, 110, 100, 108, 101], [118, 101, 114, 105, 102, 121], bundle_path]);
     if !ran(verified) {
-        return app.failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
+        return failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
     }
     if verified.stderr.len == 0 {
-        return app.failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
+        return failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
     }
     if verified.stderr[0] != expected_verify_line(pin) {
-        return app.failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
+        return failure([115, 116, 100, 108, 105, 98, 32, 98, 117, 110, 100, 108, 101, 32, 118, 101, 114, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 102, 97, 105, 108, 101, 100], 1);
     }
 
     // 2. Exercise live external compiler language-inventory
     let live_inv: ProcessCapture = invoke(compiler_bin, ctx.current_dir, [[108, 97, 110, 103, 117, 97, 103, 101, 45, 105, 110, 118, 101, 110, 116, 111, 114, 121]]);
     if !ran(live_inv) || live_inv.stdout.len == 0 {
-        return app.failure([101, 120, 116, 101, 114, 110, 97, 108, 32, 99, 111, 109, 112, 105, 108, 101, 114, 32, 108, 97, 110, 103, 117, 97, 103, 101, 45, 105, 110, 118, 101, 110, 116, 111, 114, 121, 32, 102, 97, 105, 108, 101, 100], 1);
+        return failure([101, 120, 116, 101, 114, 110, 97, 108, 32, 99, 111, 109, 112, 105, 108, 101, 114, 32, 108, 97, 110, 103, 117, 97, 103, 101, 45, 105, 110, 118, 101, 110, 116, 111, 114, 121, 32, 102, 97, 105, 108, 101, 100], 1);
     }
 
     // 3. Validate capability index semantic contract
     let idx: CapIndex = structured_read([100, 111, 99, 115, 47, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 46, 106, 115, 111, 110], [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 47, 49]);
     if idx.schema_version != [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115, 47, 49] || idx.language != [77, 78, 67, 83] || idx.current_profile != [48, 46, 49, 57] {
-        return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 104, 101, 97, 100, 101, 114, 32, 105, 110, 118, 97, 108, 105, 100], 1);
+        return failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 104, 101, 97, 100, 101, 114, 32, 105, 110, 118, 97, 108, 105, 100], 1);
     }
     if idx.stdlib_bundle_identity != pin.bundle_identity || idx.library_modules.len != pin.module_count {
-        return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 115, 116, 100, 108, 105, 98, 32, 112, 105, 110, 32, 109, 105, 115, 109, 97, 116, 99, 104], 1);
+        return failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 115, 116, 100, 108, 105, 98, 32, 112, 105, 110, 32, 109, 105, 115, 109, 97, 116, 99, 104], 1);
     }
     if !has_any_imports(idx.library_modules) || !has_any_effects(idx.library_modules) {
-        return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 109, 105, 115, 115, 105, 110, 103, 32, 109, 111, 100, 117, 108, 101, 32, 105, 109, 112, 111, 114, 116, 115, 32, 111, 114, 32, 101, 102, 102, 101, 99, 116, 115], 1);
+        return failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 109, 105, 115, 115, 105, 110, 103, 32, 109, 111, 100, 117, 108, 101, 32, 105, 109, 112, 111, 114, 116, 115, 32, 111, 114, 32, 101, 102, 102, 101, 99, 116, 115], 1);
     }
     if !has_provenance_kind(idx.provenance, [112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 95, 103, 101, 110, 101, 114, 97, 116, 111, 114]) || !has_provenance_kind(idx.provenance, [115, 116, 100, 108, 105, 98, 95, 98, 117, 110, 100, 108, 101]) {
-        return app.failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 109, 105, 115, 115, 105, 110, 103, 32, 112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 95, 103, 101, 110, 101, 114, 97, 116, 111, 114, 32, 111, 114, 32, 115, 116, 100, 108, 105, 98, 95, 98, 117, 110, 100, 108, 101, 32, 112, 114, 111, 118, 101, 110, 97, 110, 99, 101], 1);
+        return failure([99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 32, 105, 110, 100, 101, 120, 32, 109, 105, 115, 115, 105, 110, 103, 32, 112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 95, 103, 101, 110, 101, 114, 97, 116, 111, 114, 32, 111, 114, 32, 115, 116, 100, 108, 105, 98, 95, 98, 117, 110, 100, 108, 101, 32, 112, 114, 111, 118, 101, 110, 97, 110, 99, 101], 1);
     }
     if idx.compiler_inventory.schema_version != [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 105, 110, 118, 101, 110, 116, 111, 114, 121, 47, 49]
         || idx.compiler_inventory_identity != idx.compiler_inventory.inventory_identity
     {
-        return app.failure([99, 111, 109, 112, 105, 108, 101, 114, 32, 105, 110, 118, 101, 110, 116, 111, 114, 121, 32, 108, 105, 110, 107, 97, 103, 101, 32, 98, 114, 111, 107, 101, 110], 1);
+        return failure([99, 111, 109, 112, 105, 108, 101, 114, 32, 105, 110, 118, 101, 110, 116, 111, 114, 121, 32, 108, 105, 110, 107, 97, 103, 101, 32, 98, 114, 111, 107, 101, 110], 1);
     }
     if !intrinsics_clean(idx.intrinsics) || !projections_all_true(idx.projections) {
-        return app.failure([105, 110, 116, 114, 105, 110, 115, 105, 99, 32, 104, 121, 103, 105, 101, 110, 101, 32, 111, 114, 32, 112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 32, 102, 108, 97, 103, 115, 32, 105, 110, 118, 97, 108, 105, 100], 1);
+        return failure([105, 110, 116, 114, 105, 110, 115, 105, 99, 32, 104, 121, 103, 105, 101, 110, 101, 32, 111, 114, 32, 112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 32, 102, 108, 97, 103, 115, 32, 105, 110, 118, 97, 108, 105, 100], 1);
     }
-    if idx.examples.len == 0 || !verify_examples_live(compiler_bin, ctx.current_dir, idx.examples) {
-        return app.failure([99, 97, 110, 111, 110, 105, 99, 97, 108, 32, 101, 120, 97, 109, 112, 108, 101, 32, 100, 101, 99, 108, 97, 114, 97, 116, 105, 111, 110, 45, 105, 110, 118, 101, 110, 116, 111, 114, 121, 32, 102, 97, 105, 108, 101, 100], 1);
+    let live_id: [byte; up_to 128] = structured_decode(live_inv.stdout,[47,105,110,118,101,110,116,111,114,121,95,105,100,101,110,116,105,116,121]);
+    let hashes: [byte; up_to 4096] = host_read();
+    if live_id != idx.compiler_inventory_identity || hashes.len != 224 || idx.profile_registry_identity != digest_at(hashes,0)
+        || idx.examples.len != 5 {
+        return failure([99,111,109,112,105,108,101,114,44,32,114,101,103,105,115,116,114,121,32,111,114,32,99,97,110,111,110,105,99,97,108,32,101,120,97,109,112,108,101,32,115,101,116,32,99,104,97,110,103,101,100,59,32,114,101,45,105,110,118,101,110,116,111,114,121,32,114,101,113,117,105,114,101,100],1);
     }
-
-    // 4. Validate delta history & linkage
-    let deltas: DeltaHistory = structured_read([100, 111, 99, 115, 47, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 46, 106, 115, 111, 110], [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 47, 49]);
-    if deltas.schema_version != [109, 110, 99, 115, 46, 108, 97, 110, 103, 117, 97, 103, 101, 45, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121, 45, 100, 101, 108, 116, 97, 115, 47, 49] || deltas.deltas.len > deltas.retention {
-        return app.failure([100, 101, 108, 116, 97, 32, 104, 105, 115, 116, 111, 114, 121, 32, 115, 99, 104, 101, 109, 97, 32, 111, 114, 32, 114, 101, 116, 101, 110, 116, 105, 111, 110, 32, 105, 110, 118, 97, 108, 105, 100], 1);
+    let pages: Fields = read_fields();
+    let old: pw.PagedWriter = index_document(pages,[],pages.examples,pages.provenance);
+    if identify(old) != idx.content_identity { return failure([105,110,118,97,108,105,100,32,105,110,100,101,120,32,105,100,101,110,116,105,116,121],1); }
+    let prior: SignedJournal = structured_read([100,111,99,115,47,108,97,110,103,117,97,103,101,45,99,97,112,97,98,105,108,105,116,121,45,100,101,108,116,97,115,46,106,115,111,110],[109,110,99,115,46,108,97,110,103,117,97,103,101,45,99,97,112,97,98,105,108,105,116,121,45,100,101,108,116,97,115,47,49]);
+    let j: Journal = Journal { schema_version: prior.schema_version, retention: prior.retention, deltas: prior.deltas };
+    if j.retention == 0 || j.retention > 16 || j.deltas.len == 0 || j.deltas.len > j.retention || journal_id(j) != prior.history_identity {
+        return failure([105,110,118,97,108,105,100,32,104,105,115,116,111,114,121,32,105,100,101,110,116,105,116,121,32,111,114,32,114,101,116,101,110,116,105,111,110],1);
     }
-    if deltas.deltas.len > 0 {
-        let latest: DeltaEntry = deltas.deltas[deltas.deltas.len - 1];
-        if latest.current_content_identity != idx.content_identity {
-            return app.failure([100, 101, 108, 116, 97, 32, 104, 105, 115, 116, 111, 114, 121, 32, 108, 105, 110, 107, 97, 103, 101, 32, 98, 114, 111, 107, 101, 110], 1);
+    iterate i over j.deltas carrying prev: [byte; up_to 128] = j.deltas[0].previous_content_identity {
+        if j.deltas[i].previous_content_identity != prev || j.deltas[i].current_content_identity == prev {
+            return failure([98,114,111,107,101,110,32,104,105,115,116,111,114,121,32,99,104,97,105,110],1);
         }
+        next prev = j.deltas[i].current_content_identity;
     }
-
-    let msg: [byte; up_to 1024] = idx.content_identity;
-    return app.success(msg);
+    if prev != idx.content_identity { return failure([104,105,115,116,111,114,121,32,100,111,101,115,32,110,111,116,32,101,110,100,32,97,116,32,99,111,109,109,105,116,116,101,100,32,105,110,100,101,120],1); }
+    let updates: Updates = refresh_examples(compiler_bin,ctx.current_dir,idx.examples,hashes);
+    if !updates.ok { return failure([101,120,97,109,112,108,101,32,105,110,118,101,110,116,111,114,121,32,102,97,105,108,101,100],1); }
+    let examples: pw.PagedWriter = compact(pw.open(),structured_encode(updates.rows[0..updates.count]));
+    let sources: pw.PagedWriter = provenance(pw.open(),idx,updates,digest_at(hashes,1));
+    if !examples.ok || !sources.ok { return failure([112,114,111,106,101,99,116,105,111,110,32,111,118,101,114,102,108,111,119],1); }
+    let fresh: pw.PagedWriter = index_document(pages,[],pw.finish(examples),pw.finish(sources));
+    let after: [byte; up_to 128] = identify(fresh);
+    if after.len != 71 { return failure([105,110,100,101,120,32,114,101,110,100,101,114,32,102,97,105,108,101,100],1); }
+    if action == [114,101,110,100,101,114,45,105,110,100,101,120] {
+        return emit(index_document(pages,after,pw.finish(examples),pw.finish(sources)));
+    }
+    if action == [114,101,110,100,101,114,45,100,101,108,116,97,115] {
+        let updated: Journal = update_history(j,idx,after,updates);
+        let final_doc: SignedJournal = SignedJournal { ..prior, deltas: updated.deltas, history_identity: journal_id(updated) };
+        return emit(compact(pw.open(),structured_encode(final_doc)));
+    }
+    if after != idx.content_identity { return failure([115,116,97,108,101,32,105,110,100,101,120,59,32,114,101,110,100,101,114,32,100,101,108,116,97,115,32,97,110,100,32,105,110,100,101,120,32,102,114,111,109,32,116,104,101,32,115,97,109,101,32,98,97,115,101,108,105,110,101],1); }
+    return emit(pw.append_bytes(pw.open(),after));
 }

@@ -12,6 +12,7 @@
   "required_capabilities": [
     "compiler",
     "records",
-    "repo"
+    "repo",
+    "inputs"
   ]
 }

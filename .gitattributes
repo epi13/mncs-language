@@ -1,0 +1,5 @@
+# Fixtures, source identities and portable launcher inputs use repository bytes.
+*.mncs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+bin/mncs-language text eol=lf
