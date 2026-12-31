@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: epi13/mncs-compiler
-          ref: a83f64954d64067bbd32dae43288a60d27ed528e
+          ref: 4f04e49b939d2a5c615d48add8c64f69853987f5
           path: compiler
           sparse-checkout: bootstrap/gen10
           persist-credentials: false
