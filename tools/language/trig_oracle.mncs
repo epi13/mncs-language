@@ -1,0 +1,66 @@
+mncs 0.19;
+
+module language.trig_oracle;
+
+// The corpus compares binary64 bits. Platform sin/cos implementations can
+// disagree by an ulp, so evaluate the reduced series with a second word of
+// precision and round once at the end. This is bounded fixture arithmetic.
+record Wide { hi: f64, lo: f64 }
+
+fn wide(x: f64) -> (result: Wide) {
+    return Wide { hi: x, lo: 0.0 };
+}
+fn negative(a: Wide) -> (result: Wide) {
+    return Wide { hi: 0.0 - a.hi, lo: 0.0 - a.lo };
+}
+fn two_sum(a: f64, b: f64) -> (result: Wide) {
+    let s: f64 = a + b;
+    let z: f64 = s - a;
+    return Wide { hi: s, lo: (a - (s - z)) + (b - z) };
+}
+fn plus(a: Wide, b: Wide) -> (result: Wide) {
+    let s: Wide = two_sum(a.hi,b.hi);
+    return two_sum(s.hi,s.lo + (a.lo + b.lo));
+}
+// Dekker splitting with 2^27 + 1 separates the high and low parts of
+// each 53-bit significand so the product rounding error can be recovered.
+fn product(a: Wide, b: Wide) -> (result: Wide) {
+    let ca: f64 = 134217729.0 * a.hi;
+    let ah: f64 = ca - (ca - a.hi);
+    let al: f64 = a.hi - ah;
+    let cb: f64 = 134217729.0 * b.hi;
+    let bh: f64 = cb - (cb - b.hi);
+    let bl: f64 = b.hi - bh;
+    let p: f64 = a.hi * b.hi;
+    let e: f64 = (((ah * bh - p) + ah * bl) + al * bh) + al * bl;
+    return two_sum(p,e + (a.hi * b.lo + a.lo * b.hi));
+}
+fn quotient(a: Wide, b: f64) -> (result: Wide) {
+    let q: f64 = a.hi / b;
+    let r: Wide = plus(a,negative(product(wide(q),wide(b))));
+    return two_sum(q,(r.hi + r.lo) / b);
+}
+
+fn evaluate(x: f64, sine: bool) -> (result: f64) {
+    let magnitude: f64 = select(x < 0.0,0.0 - x,x);
+    let half_pi: f64 = 1.5707963267948966;
+    let k: u64 = ((magnitude / half_pi + 0.5) as u64);
+    let n: Wide = wide((k as f64));
+    // Subtract three successive binary64 words of pi/2. The last word
+    // matters when the argument itself rounds to a multiple of half_pi.
+    let first: Wide = plus(wide(magnitude),negative(product(n,wide(half_pi))));
+    let second: Wide = plus(first,negative(product(n,wide(0.00000000000000006123233995736766))));
+    let r: Wide = plus(second,product(n,wide(0.0000000000000000000000000000000014973849048591698)));
+    let quadrant: u64 = k % 4;
+    let odd: bool = sine == (quadrant % 2 == 0);
+    let flip: bool = select(sine,(quadrant >= 2) != (x < 0.0),quadrant == 1 || quadrant == 2);
+    // Horner evaluation of sin(r)/r or cos(r) on [-pi/4, pi/4].
+    let square: Wide = negative(product(r,r));
+    iterate i up_to 15 carrying acc: Wide = wide(1.0) {
+        let m: u64 = 2 * (15 - i);
+        let d: u64 = select(odd,m * (m + 1),m * (m - 1));
+        next acc = plus(wide(1.0),quotient(product(square,acc),(d as f64)));
+    }
+    let value: Wide = select(odd,product(r,acc),acc);
+    return select(flip,0.0 - value.hi,value.hi);
+}

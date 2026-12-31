@@ -118,7 +118,7 @@ jobs:
           for vectors in tests/vectors/*.json; do
             name="$(basename "$vectors" .json)"
             "$MNCS_BIN" run-launcher bin/mncs-language corpora "gen-$name" > "target/generated/$name.json"
-            cmp "examples/execution/$name-corpus.json" "target/generated/$name.json"
+            diff -u "examples/execution/$name-corpus.json" "target/generated/$name.json"
           done
           test "$(find target/generated -name '*.json' | wc -l)" -eq 12
           "$MNCS_BIN" run-launcher bin/mncs-language capabilities render-deltas "${mode[@]}" | jq -bS . > target/deltas.json

@@ -5,6 +5,7 @@ mncs 0.19;
 // intermediates. The two historical corpus schemas differ in layout.
 module language.vectors;
 use language.paged_writer as pw;
+use language.trig_oracle as trig_ref;
 
 record Cell { kind: [byte; up_to 16], data: [u64; up_to 64] }
 record Vector {
@@ -178,7 +179,7 @@ fn trap(v: Vector) -> (result: Vector) {
 fn numeric(v: Vector, trig: bool) -> (result: Vector) {
     let t: [byte; up_to 96] = v.target;
     if t == [109,97,105,110] {
-        if trig { return real(v,sin(0.5)+cos(0.5)); }
+        if trig { return real(v,trig_ref.evaluate(0.5,true)+trig_ref.evaluate(0.5,false)); }
         return real(v,3.5);
     }
     if t == [110,101,103,122,101,114,111] { return answer(v,[102,54,52],pack(0.0,true)); }
@@ -215,11 +216,18 @@ fn numeric(v: Vector, trig: bool) -> (result: Vector) {
     }
     if a % 9223372036854775808 >= 9218868437227405312 { return trap(v); }
     let x: f64 = unpack(a);
-    if t == [102,115,105,110] { return answer(v,[102,54,52],pack(sin(x),a == 9223372036854775808)); }
-    if t == [102,99,111,115] { return real(v,cos(x)); }
-    if t == [115,105,110,99,111,115] { return real(v,sin(x)+cos(x)); }
-    if t == [115,105,110,95,111,102,95,99,111,115] { return real(v,sin(cos(x))); }
-    if t == [112,121,116,104,97,103] { return real(v,sin(x)*sin(x)+cos(x)*cos(x)); }
+    if trig {
+        // Reject arguments outside the oracle's range reduction bound.
+        if x > 10000000000.0 || x < 0.0 - 10000000000.0 { return Vector { ..v, target: [] }; }
+        let s: f64 = trig_ref.evaluate(x,true);
+        let c: f64 = trig_ref.evaluate(x,false);
+        if t == [102,115,105,110] { return answer(v,[102,54,52],pack(s,a == 9223372036854775808)); }
+        if t == [102,99,111,115] { return real(v,c); }
+        if t == [115,105,110,99,111,115] { return real(v,s+c); }
+        if t == [115,105,110,95,111,102,95,99,111,115] { return real(v,trig_ref.evaluate(c,true)); }
+        if t == [112,121,116,104,97,103] { return real(v,s*s+c*c); }
+        return Vector { ..v, target: [] };
+    }
     if t == [102,99,104,97,105,110,101,100] { return real(v,x*x+x); }
     if t == [102,50,117] {
         if x < 0.0 || x >= 18446744073709551616.0 { return trap(v); }
